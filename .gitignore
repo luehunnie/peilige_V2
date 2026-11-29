@@ -1,6 +1,24 @@
-.artifacts/
+# macOS
 .DS_Store
-*.tmp
-*.swp
-*.swo
-*~
+**/.DS_Store
+
+# Obsidian local vault metadata
+.obsidian/
+**/.obsidian/
+
+# Obsidian local trash
+.trash/
+**/.trash/
+
+# Local AI workspace — NEVER COMMIT
+docs/ai/
+
+# Playwright CLI local session artifacts — NEVER COMMIT
+.playwright-cli/
+
+# Local artifacts, agent skill dirs, and reference versions — NEVER COMMIT
+.artifacts/
+.agents/
+.claude/
+peilige_V2/
+prototypes/

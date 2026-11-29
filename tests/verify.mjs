@@ -7,6 +7,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ARTIFACTS_DIR = path.join(ROOT_DIR, ".artifacts");
+
+const STRICT_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; media-src 'none'; worker-src 'none'";
+
+const FORBIDDEN_CONTENT_RE = /Peiligo|Peilike|Peilixi|开造|星火科技社|peiligo\.com|github\.io/i;
+const CSP_ERROR_RE = /content security policy|\bcsp\b/i;
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -16,6 +23,21 @@ const MIME_TYPES = {
   ".png": "image/png",
   ".json": "application/json; charset=utf-8",
 };
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function normalizeHexColor(color) {
+  if (typeof color !== "string") return color;
+  const trimmed = color.trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(trimmed)) return trimmed;
+  const rgbMatch = trimmed.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+  if (!rgbMatch) return trimmed;
+  const hex = rgbMatch
+    .slice(1, 4)
+    .map((n) => Number(n).toString(16).padStart(2, "0"))
+    .join("");
+  return `#${hex}`;
+}
 
 function findChromeBinary() {
   const candidates = [
@@ -38,32 +60,47 @@ function findChromeBinary() {
 function startStaticServer() {
   let sitesJsOverride = null;
 
+  const baseHeaders = {
+    "Content-Security-Policy": STRICT_CSP,
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+  };
+
   const server = http.createServer((req, res) => {
     const reqUrl = new URL(req.url, "http://127.0.0.1");
     let relPath = decodeURIComponent(reqUrl.pathname);
     if (relPath === "/") relPath = "/index.html";
 
     if (relPath === "/js/sites.js" && sitesJsOverride !== null) {
-      res.writeHead(200, { "Content-Type": MIME_TYPES[".js"] });
+      res.writeHead(200, {
+        ...baseHeaders,
+        "Content-Type": MIME_TYPES[".js"],
+        "Cache-Control": "no-store",
+      });
       res.end(sitesJsOverride);
       return;
     }
 
     const fullPath = path.resolve(ROOT_DIR, "." + relPath);
     if (!fullPath.startsWith(ROOT_DIR + path.sep) && fullPath !== ROOT_DIR) {
-      res.writeHead(403);
+      res.writeHead(403, baseHeaders);
       res.end("Forbidden");
       return;
     }
 
     if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
-      res.writeHead(404);
+      res.writeHead(404, baseHeaders);
       res.end("Not Found");
       return;
     }
 
     const ext = path.extname(fullPath);
-    res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
+    res.writeHead(200, {
+      ...baseHeaders,
+      "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+      "Cache-Control": "no-store",
+    });
     fs.createReadStream(fullPath).pipe(res);
   });
 
@@ -159,6 +196,7 @@ class CDPClient {
     this.pending = new Map();
     this.listeners = new Map();
     this.pageExceptions = [];
+    this.cspViolations = [];
 
     this.ready = new Promise((resolve, reject) => {
       this.ws.addEventListener("open", () => resolve(), { once: true });
@@ -185,6 +223,33 @@ class CDPClient {
           msg.params?.exceptionDetails?.text ||
           "Unknown page exception";
         this.pageExceptions.push(desc);
+      } else if (msg.method === "Log.entryAdded") {
+        const entry = msg.params?.entry;
+        const text = entry?.text || "";
+        if (entry?.source === "security" || CSP_ERROR_RE.test(text)) {
+          this.cspViolations.push(`[Log:${entry?.source}/${entry?.level}] ${text}`);
+        }
+      } else if (msg.method === "Console.messageAdded") {
+        const message = msg.params?.message;
+        const text = message?.text || "";
+        if (message?.source === "security" || CSP_ERROR_RE.test(text)) {
+          this.cspViolations.push(`[Console:${message?.source}/${message?.level}] ${text}`);
+        }
+      } else if (msg.method === "Audits.issueAdded") {
+        const issue = msg.params?.issue;
+        if (issue?.code === "ContentSecurityPolicyIssue") {
+          const details = issue.details?.contentSecurityPolicyIssueDetails;
+          this.cspViolations.push(
+            `[Audits:CSP] ${details?.violatedDirective || "unknown"} (${details?.blockedURL || "inline"})`
+          );
+        }
+      } else if (msg.method === "Runtime.consoleAPICalled" && msg.params?.type === "error") {
+        const text = (msg.params.args || [])
+          .map((arg) => arg.value ?? arg.description ?? "")
+          .join(" ");
+        if (CSP_ERROR_RE.test(text)) {
+          this.cspViolations.push(`[Runtime:console.error] ${text}`);
+        }
       }
 
       const eventListeners = this.listeners.get(msg.method);
@@ -196,10 +261,24 @@ class CDPClient {
     });
   }
 
-  send(method, params = {}) {
+  send(method, params = {}, timeoutMs = 15000) {
     const id = this.nextId++;
+    const timeoutErr = new Error(`CDP call timed out after ${timeoutMs}ms: ${method}`);
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(timeoutErr);
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
       this.ws.send(JSON.stringify({ id, method, params }));
     });
   }
@@ -251,28 +330,37 @@ class CDPClient {
 
   async setColorScheme(scheme) {
     await this.send("Emulation.setEmulatedMedia", {
-      features: [{ name: "prefers-color-scheme", value: scheme }],
+      features: [
+        { name: "prefers-color-scheme", value: scheme },
+        { name: "prefers-reduced-motion", value: "no-preference" },
+      ],
     });
-    // Blink dispatches MediaQueryList "change" events during the next rendering frame.
     await this.eval(
       "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
     );
   }
 
+  async setViewport(width, height, mobile = false, deviceScaleFactor = 1) {
+    await this.send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor,
+      mobile,
+    });
+  }
+
   async pressKey(key, code, keyCode) {
     await this.send("Input.dispatchKeyEvent", {
-      type: "keyDown",
+      type: "rawKeyDown",
       key,
       code,
       windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
     });
     await this.send("Input.dispatchKeyEvent", {
       type: "keyUp",
       key,
       code,
       windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
     });
   }
 
@@ -335,6 +423,16 @@ class CDPClient {
     });
   }
 
+  async saveScreenshot(filePath) {
+    const { data } = await this.send("Page.captureScreenshot", {
+      format: "png",
+      captureBeyondViewport: true,
+    });
+    const buffer = Buffer.from(data, "base64");
+    fs.writeFileSync(filePath, buffer);
+    return buffer;
+  }
+
   close() {
     this.ws.close();
   }
@@ -342,64 +440,128 @@ class CDPClient {
 
 async function getThemeVisualState(cdp) {
   return cdp.eval(`(() => {
-    const visibleLogos = [...document.querySelectorAll('.brand-logo')]
-      .filter((el) => getComputedStyle(el).display !== 'none')
-      .map((el) => el.className);
     const visibleIcons = [...document.querySelectorAll('.theme-toggle__icon')]
       .filter((el) => getComputedStyle(el).display !== 'none')
       .map((el) => el.getAttribute('class'));
     const toggle = document.getElementById('theme-toggle');
+    const mascotOutline = document.getElementById('mascot-outline');
+    const bubbleBg = document.querySelector('#speech-bubble .logo-bubble-bg');
     return {
       dataTheme: document.documentElement.getAttribute('data-theme'),
       storedTheme: localStorage.getItem('peilige-theme'),
       ariaLabel: toggle.getAttribute('aria-label'),
       title: toggle.getAttribute('title'),
-      visibleLogos,
       visibleIcons,
+      logoCount: document.querySelectorAll('.brand-logo').length,
+      mascotOutlineFill: getComputedStyle(mascotOutline).fill,
+      bubbleBgFill: getComputedStyle(bubbleBg).fill,
     };
   })()`);
 }
 
 function assertThemeMode(state, mode, label) {
-  assert.equal(
-    state.visibleLogos.length,
-    1,
-    `${label}: expected strictly 1 visible .brand-logo, got ${JSON.stringify(state.visibleLogos)}`
-  );
+  assert.equal(state.logoCount, 1, `${label}: expected 1 inline .brand-logo`);
   assert.equal(
     state.visibleIcons.length,
     1,
     `${label}: expected strictly 1 visible .theme-toggle__icon, got ${JSON.stringify(state.visibleIcons)}`
   );
 
+  const outlineHex = normalizeHexColor(state.mascotOutlineFill);
+  const bubbleHex = normalizeHexColor(state.bubbleBgFill);
+
   if (mode === "light") {
-    assert.ok(
-      state.visibleLogos[0].includes("brand-logo--light"),
-      `${label}: expected light logo, got ${state.visibleLogos[0]}`
-    );
     assert.ok(
       state.visibleIcons[0].includes("theme-toggle__icon--moon"),
       `${label}: expected moon icon in light mode, got ${state.visibleIcons[0]}`
     );
     assert.equal(state.ariaLabel, "切换到深色模式", `${label}: aria-label mismatch`);
     assert.equal(state.title, "切换到深色模式", `${label}: title mismatch`);
+    assert.equal(outlineHex, "#174a78", `${label}: light #mascot-outline fill mismatch`);
+    assert.equal(bubbleHex, "#ffffff", `${label}: light #speech-bubble bg fill mismatch`);
   } else {
-    assert.ok(
-      state.visibleLogos[0].includes("brand-logo--dark"),
-      `${label}: expected dark logo, got ${state.visibleLogos[0]}`
-    );
     assert.ok(
       state.visibleIcons[0].includes("theme-toggle__icon--sun"),
       `${label}: expected sun icon in dark mode, got ${state.visibleIcons[0]}`
     );
     assert.equal(state.ariaLabel, "切换到浅色模式", `${label}: aria-label mismatch`);
     assert.equal(state.title, "切换到浅色模式", `${label}: title mismatch`);
+    assert.equal(outlineHex, "#5aa8ee", `${label}: dark #mascot-outline fill mismatch`);
+    assert.equal(bubbleHex, "#16273b", `${label}: dark #speech-bubble bg fill mismatch`);
   }
+}
+
+async function readCarouselState(cdp) {
+  return cdp.eval(`(() => {
+    const carousel = document.getElementById('event-carousel');
+    const list = document.getElementById('event-list');
+    const nav = document.getElementById('event-nav');
+    const counter = document.getElementById('event-counter');
+    const dotsWrap = document.getElementById('event-dots');
+    const listRect = list.getBoundingClientRect();
+    const cards = [...document.querySelectorAll('#event-list .event-card')].map((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        id: el.dataset.id,
+        pos: el.hasAttribute('data-pos') ? el.dataset.pos : null,
+        tabIndex: el.tabIndex,
+        ariaHidden: el.getAttribute('aria-hidden'),
+        ariaCurrent: el.getAttribute('aria-current'),
+        offsetWidth: el.offsetWidth,
+        offsetHeight: el.offsetHeight,
+        left: r.left,
+        right: r.right,
+        top: r.top,
+        bottom: r.bottom,
+        centerX: (r.left + r.right) / 2,
+        centerY: (r.top + r.bottom) / 2,
+      };
+    });
+    const dots = [...document.querySelectorAll('#event-dots .event-carousel__dot')].map((el) => ({
+      active: el.classList.contains('is-active'),
+      selected: el.getAttribute('aria-selected'),
+      role: el.getAttribute('role'),
+      ariaLabel: el.getAttribute('aria-label'),
+    }));
+    const meta = document.getElementById('focus-meta');
+    return {
+      isCarousel: carousel.classList.contains('is-carousel'),
+      navHidden: nav.hidden,
+      navDisplay: getComputedStyle(nav).display,
+      dotsHidden: dotsWrap.hidden,
+      dotsDisplay: getComputedStyle(dotsWrap).display,
+      counter: counter.textContent,
+      scrollLeft: list.scrollLeft,
+      viewportWidth: window.innerWidth,
+      listRect: {
+        left: listRect.left,
+        right: listRect.right,
+        top: listRect.top,
+        bottom: listRect.bottom,
+        centerX: (listRect.left + listRect.right) / 2,
+        centerY: (listRect.top + listRect.bottom) / 2,
+      },
+      cards,
+      dots,
+      modalHidden: document.getElementById('focus-modal').hidden,
+      modalName: document.getElementById('focus-name').textContent,
+      modalMetaHidden: meta.hidden,
+      modalMetaDisplay: getComputedStyle(meta).display,
+      modalMetaText: meta.textContent,
+    };
+  })()`);
 }
 
 async function run() {
   const chromePath = findChromeBinary();
+  const indexHtmlRaw = fs.readFileSync(path.join(ROOT_DIR, "index.html"), "utf8");
   const originalSitesJs = fs.readFileSync(path.join(ROOT_DIR, "js/sites.js"), "utf8");
+  const caddyfileRaw = fs.readFileSync(path.join(ROOT_DIR, "deploy/Caddyfile"), "utf8");
+  assert.ok(
+    caddyfileRaw.includes(`Content-Security-Policy "${STRICT_CSP}"`),
+    "STRICT_CSP in verify.mjs must match deploy/Caddyfile"
+  );
+
   const server = await startStaticServer();
   const chrome = await launchChrome(chromePath);
   const cdp = new CDPClient(chrome.wsUrl);
@@ -415,61 +577,154 @@ async function run() {
     await cdp.ready;
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
-    await cdp.send("Emulation.setDeviceMetricsOverride", {
-      width: 1280,
-      height: 900,
-      deviceScaleFactor: 1,
-      mobile: false,
+    await cdp.send("Log.enable");
+    await cdp.send("Console.enable");
+    await cdp.send("Security.enable");
+    await cdp.send("Audits.enable");
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `window.addEventListener("securitypolicyviolation", (event) => {
+        console.error(
+          "Content Security Policy violation: " +
+            event.effectiveDirective +
+            " blocked " +
+            (event.blockedURI || "inline")
+        );
+      });`,
     });
+
+    await cdp.setViewport(1280, 900, false, 1);
     await cdp.setColorScheme("light");
 
-    await check("1. 首屏加载：重要活动专区可见并渲染「开造」，常驻站群渲染 3 张卡片", async () => {
+    await check("1. 首屏加载、文案清理项与全量占位符校验", async () => {
       await cdp.navigate(server.url);
+
       const state = await cdp.eval(`(() => {
         const eventsSection = document.getElementById('events-section');
-        const eventNames = [...document.querySelectorAll('#event-list .event-card .event-card__name')]
-          .map((el) => el.textContent);
-        const siteNames = [...document.querySelectorAll('#site-grid .app-card .app-card__name')]
-          .map((el) => el.textContent);
-        const kbds = [...document.querySelectorAll('#site-grid .app-card .app-card__kbd')]
-          .map((el) => el.textContent);
+        const eventCarousel = document.getElementById('event-carousel');
+        const eventNav = document.getElementById('event-nav');
+        const eventDots = document.getElementById('event-dots');
         return {
+          schoolBadgeCount: document.querySelectorAll('.school-badge').length,
+          kbdCount: document.querySelectorAll('.app-card__kbd').length,
+          desktopHintCount: document.querySelectorAll('.deck__desktop-hint').length,
+          deckSub: document.querySelector('.deck__sub')?.textContent?.trim(),
+          eventsHeading: document.getElementById('events-heading')?.textContent?.trim(),
           eventsHidden: eventsSection.hidden,
           eventsDisplay: getComputedStyle(eventsSection).display,
-          eventNames,
-          siteNames,
-          kbds,
-          dataTheme: document.documentElement.getAttribute('data-theme'),
+          isCarousel: eventCarousel.classList.contains('is-carousel'),
+          navHidden: eventNav.hidden,
+          dotsHidden: eventDots.hidden,
+          counter: document.getElementById('event-counter').textContent,
+          eventCardCount: document.querySelectorAll('#event-list .event-card').length,
+          dotCount: document.querySelectorAll('#event-dots .event-carousel__dot').length,
+          siteCardCount: document.querySelectorAll('#site-grid .app-card').length,
+          siteUrls: (window.PEILIGE_SITES || []).map((item) => item.url),
+          eventUrls: (window.PEILIGE_EVENTS || []).map((item) => item.url),
+          bodyText: document.body.innerText,
         };
       })()`);
+
+      assert.equal(state.schoolBadgeCount, 0, "page must not contain .school-badge");
+      assert.equal(state.kbdCount, 0, "page must not contain .app-card__kbd");
+      assert.equal(state.desktopHintCount, 0, "page must not contain .deck__desktop-hint");
+      assert.equal(state.deckSub, "了解培黎，从这里开始");
+      assert.equal(state.eventsHeading, "今日头条");
 
       assert.equal(state.eventsHidden, false);
       assert.notEqual(state.eventsDisplay, "none");
-      assert.deepEqual(state.eventNames, ["开造"]);
-      assert.deepEqual(state.siteNames, ["Peiligo", "Peilike", "Peilixi"]);
-      assert.deepEqual(state.kbds, ["1", "2", "3"]);
-      assert.equal(state.dataTheme, null);
+      assert.equal(state.isCarousel, true);
+      assert.equal(state.navHidden, false);
+      assert.equal(state.dotsHidden, false);
+      assert.equal(state.counter, "1 / 3");
+      assert.equal(state.eventCardCount, 3);
+      assert.equal(state.dotCount, 3);
+      assert.equal(state.siteCardCount, 3);
+
+      for (const [label, text] of [
+        ["index.html", indexHtmlRaw],
+        ["js/sites.js", originalSitesJs],
+        ["document.body.innerText", state.bodyText],
+      ]) {
+        const match = text.match(FORBIDDEN_CONTENT_RE);
+        assert.equal(
+          match,
+          null,
+          `${label} contains forbidden production content or real domain: ${match?.[0]}`
+        );
+      }
+
+      assert.equal(state.siteUrls.length, 3);
+      assert.equal(state.eventUrls.length, 3);
+      for (const url of [...state.siteUrls, ...state.eventUrls]) {
+        assert.equal(url, "https://example.invalid", `expected placeholder URL, got ${url}`);
+      }
     });
 
-    await check("2. 空活动配置：清空 PEILIGE_EVENTS 后 #events-section 隐藏不占版面", async () => {
-      server.setSitesJsOverride(`${originalSitesJs}\nwindow.PEILIGE_EVENTS = [];\n`);
-      await cdp.navigate(server.url);
-      const state = await cdp.eval(`(() => {
-        const eventsSection = document.getElementById('events-section');
-        return {
-          eventsHidden: eventsSection.hidden,
-          eventsDisplay: getComputedStyle(eventsSection).display,
-          eventCount: document.querySelectorAll('#event-list .event-card').length,
-        };
-      })()`);
+    await check("2. 头条数量自适应（0 条 / 1 条 / 2 条）", async () => {
+      try {
+        // 0 条头条
+        server.setSitesJsOverride(`${originalSitesJs}\nwindow.PEILIGE_EVENTS = [];\n`);
+        await cdp.navigate(server.url);
+        const zeroState = await cdp.eval(`(() => {
+          const eventsSection = document.getElementById('events-section');
+          return {
+            eventsHidden: eventsSection.hidden,
+            eventsDisplay: getComputedStyle(eventsSection).display,
+            isCarousel: document.getElementById('event-carousel').classList.contains('is-carousel'),
+            eventCount: document.querySelectorAll('#event-list .event-card').length,
+          };
+        })()`);
+        assert.equal(zeroState.eventsHidden, true);
+        assert.equal(zeroState.eventsDisplay, "none");
+        assert.equal(zeroState.isCarousel, false);
+        assert.equal(zeroState.eventCount, 0);
 
-      assert.equal(state.eventsHidden, true);
-      assert.equal(state.eventsDisplay, "none");
-      assert.equal(state.eventCount, 0);
-      server.setSitesJsOverride(null);
+        // 1 条头条
+        server.setSitesJsOverride(
+          `${originalSitesJs}\nwindow.PEILIGE_EVENTS = window.PEILIGE_EVENTS.slice(0, 1);\n`
+        );
+        await cdp.navigate(server.url);
+        const singleState = await readCarouselState(cdp);
+        const singleSection = await cdp.eval(`({
+          hidden: document.getElementById('events-section').hidden,
+          display: getComputedStyle(document.getElementById('events-section')).display,
+        })`);
+        assert.equal(singleSection.hidden, false);
+        assert.notEqual(singleSection.display, "none");
+        assert.equal(singleState.isCarousel, false);
+        assert.equal(singleState.navHidden, true);
+        assert.equal(singleState.navDisplay, "none");
+        assert.equal(singleState.dotsHidden, true);
+        assert.equal(singleState.dotsDisplay, "none");
+        assert.equal(singleState.cards.length, 1);
+        assert.equal(singleState.cards[0].pos, null);
+
+        // 2 条头条
+        server.setSitesJsOverride(
+          `${originalSitesJs}\nwindow.PEILIGE_EVENTS = window.PEILIGE_EVENTS.slice(0, 2);\n`
+        );
+        await cdp.navigate(server.url);
+        const twoInitial = await readCarouselState(cdp);
+        assert.equal(twoInitial.isCarousel, true);
+        assert.equal(twoInitial.navHidden, false);
+        assert.equal(twoInitial.dotsHidden, false);
+        assert.equal(twoInitial.counter, "1 / 2");
+        assert.equal(twoInitial.cards.filter((c) => c.pos === "active").length, 1);
+        assert.equal(twoInitial.cards.filter((c) => c.pos === "next").length, 1);
+        assert.equal(twoInitial.cards.filter((c) => c.pos === "prev").length, 0);
+
+        await cdp.eval(`document.getElementById('event-next').click()`);
+        const twoNext = await readCarouselState(cdp);
+        assert.equal(twoNext.counter, "2 / 2");
+        assert.equal(twoNext.cards.filter((c) => c.pos === "active").length, 1);
+        assert.equal(twoNext.cards.filter((c) => c.pos === "prev").length, 1);
+        assert.equal(twoNext.cards.filter((c) => c.pos === "next").length, 0);
+      } finally {
+        server.setSitesJsOverride(null);
+      }
     });
 
-    await check("3. 浅色、深色及深色点击切换至浅色：Logo 与切换图标严格互斥仅各可见 1 个", async () => {
+    await check("3. 深浅色主题切换与内联 SVG Logo 配色", async () => {
       await cdp.setColorScheme("light");
       await cdp.navigate(server.url);
       await cdp.eval(`localStorage.clear()`);
@@ -493,6 +748,7 @@ async function run() {
       await cdp.navigate(server.url);
       const persistedLightState = await getThemeVisualState(cdp);
       assert.equal(persistedLightState.dataTheme, "light");
+      assert.equal(persistedLightState.storedTheme, "light");
       assertThemeMode(persistedLightState, "light", "reloaded persisted light under dark OS");
 
       await cdp.eval(`document.getElementById('theme-toggle').click()`);
@@ -505,104 +761,334 @@ async function run() {
       await cdp.setColorScheme("light");
     });
 
-    await check("4. 聚焦详情弹窗：Peiligo 隐藏 meta、开造显示 meta，支持 Escape 关闭及数字键展开", async () => {
+    await check("4. 点击 Logo 动效播放、打断从头重播与结束复位", async () => {
       await cdp.navigate(server.url);
 
-      await cdp.eval(`document.querySelector('#site-grid .app-card[data-id="peiligo"]').click()`);
-      const peiligoModal = await cdp.eval(`(() => {
-        const modal = document.getElementById('focus-modal');
-        const meta = document.getElementById('focus-meta');
-        const cta = document.getElementById('focus-cta');
-        return {
-          modalHidden: modal.hidden,
-          modalDisplay: getComputedStyle(modal).display,
-          bodyModalOpen: document.body.classList.contains('modal-open'),
-          theme: document.getElementById('focus-card').dataset.theme,
-          name: document.getElementById('focus-name').textContent,
-          metaHidden: meta.hidden,
-          metaDisplay: getComputedStyle(meta).display,
-          ctaHref: cta.getAttribute('href'),
-          ctaText: document.getElementById('focus-cta-text').textContent,
-          host: document.getElementById('focus-host').textContent,
-          featuresCount: document.querySelectorAll('#focus-list li').length,
-          activeId: document.activeElement?.id,
-        };
-      })()`);
+      const readLogoAnimState = () =>
+        cdp.eval(`(() => {
+          const btn = document.getElementById('brand-logo-btn');
+          const rect = btn.getBoundingClientRect();
+          const readAnims = (id) =>
+            document
+              .getElementById(id)
+              .getAnimations()
+              .map((anim) => ({
+                playState: anim.playState,
+                currentTime: typeof anim.currentTime === 'number' ? anim.currentTime : null,
+              }));
+          return {
+            isPlaying: btn.classList.contains('is-playing'),
+            centerX: (rect.left + rect.right) / 2,
+            centerY: (rect.top + rect.bottom) / 2,
+            starMascot: readAnims('star-mascot'),
+            gearWheel: readAnims('gear-wheel'),
+            speechBubble: readAnims('speech-bubble'),
+          };
+        })()`);
 
-      assert.equal(peiligoModal.modalHidden, false);
-      assert.notEqual(peiligoModal.modalDisplay, "none");
-      assert.equal(peiligoModal.bodyModalOpen, true);
-      assert.equal(peiligoModal.theme, "search");
-      assert.equal(peiligoModal.name, "Peiligo");
-      assert.equal(peiligoModal.metaHidden, true);
-      assert.equal(peiligoModal.metaDisplay, "none");
-      assert.equal(peiligoModal.ctaHref, "https://go.peiligo.com/");
-      assert.equal(peiligoModal.ctaText, "访问 Peiligo");
-      assert.equal(peiligoModal.host, "go.peiligo.com");
-      assert.equal(peiligoModal.featuresCount, 3);
-      assert.equal(peiligoModal.activeId, "focus-close");
+      const initial = await readLogoAnimState();
+      assert.equal(initial.isPlaying, false, "logo must not be playing initially");
+      assert.equal(initial.starMascot.length, 0, "#star-mascot must have 0 animations initially");
+      assert.equal(initial.gearWheel.length, 0, "#gear-wheel must have 0 animations initially");
+      assert.equal(initial.speechBubble.length, 0, "#speech-bubble must have 0 animations initially");
 
-      await cdp.pressKey("Escape", "Escape", 27);
-      const afterPeiligoClose = await cdp.eval(`({
-        modalHidden: document.getElementById('focus-modal').hidden,
-        bodyModalOpen: document.body.classList.contains('modal-open'),
-        activeDataId: document.activeElement?.dataset?.id,
-      })`);
-      assert.equal(afterPeiligoClose.modalHidden, true);
-      assert.equal(afterPeiligoClose.bodyModalOpen, false);
-      assert.equal(afterPeiligoClose.activeDataId, "peiligo");
+      // 首次点击启动动效
+      await cdp.clickMouse(initial.centerX, initial.centerY);
+      const started = await readLogoAnimState();
+      assert.equal(started.isPlaying, true, "logo button must have .is-playing after click");
+      for (const key of ["starMascot", "gearWheel", "speechBubble"]) {
+        assert.ok(started[key].length >= 1, `${key} must have active animations after click`);
+        assert.ok(
+          started[key].some((a) => a.playState === "running"),
+          `${key} must have a running animation, got ${JSON.stringify(started[key])}`
+        );
+      }
 
-      await cdp.eval(`document.querySelector('#event-list .event-card[data-id="kaizao"]').click()`);
-      const kaizaoModal = await cdp.eval(`(() => {
-        const modal = document.getElementById('focus-modal');
-        const meta = document.getElementById('focus-meta');
-        const cta = document.getElementById('focus-cta');
-        return {
-          modalHidden: modal.hidden,
-          theme: document.getElementById('focus-card').dataset.theme,
-          name: document.getElementById('focus-name').textContent,
-          metaHidden: meta.hidden,
-          metaDisplay: getComputedStyle(meta).display,
-          metaText: meta.textContent,
-          ctaHref: cta.getAttribute('href'),
-          ctaText: document.getElementById('focus-cta-text').textContent,
-          host: document.getElementById('focus-host').textContent,
-        };
-      })()`);
-
-      assert.equal(kaizaoModal.modalHidden, false);
-      assert.equal(kaizaoModal.theme, "event");
-      assert.equal(kaizaoModal.name, "开造");
-      assert.equal(kaizaoModal.metaHidden, false);
-      assert.notEqual(kaizaoModal.metaDisplay, "none");
-      assert.ok(kaizaoModal.metaText.includes("11月21日"));
-      assert.equal(
-        kaizaoModal.ctaHref,
-        "https://go.peiligo.com/events/peili-spark-tech/kaizao-ai-jam-20261121/"
+      // 等待 ~700ms 后读取进度，再点击打断重播
+      await delay(700);
+      const midPlay = await readLogoAnimState();
+      const beforeTime = midPlay.starMascot[0]?.currentTime;
+      assert.ok(
+        typeof beforeTime === "number" && beforeTime > 400,
+        `expected #star-mascot currentTime > 400ms after 700ms wait, got ${beforeTime}`
       );
-      assert.equal(kaizaoModal.ctaText, "查看活动详情");
-      assert.equal(kaizaoModal.host, "go.peiligo.com");
 
-      await cdp.pressKey("Escape", "Escape", 27);
-      const afterKaizaoClose = await cdp.eval(`({
-        modalHidden: document.getElementById('focus-modal').hidden,
-        activeDataId: document.activeElement?.dataset?.id,
-      })`);
-      assert.equal(afterKaizaoClose.modalHidden, true);
-      assert.equal(afterKaizaoClose.activeDataId, "kaizao");
+      await cdp.clickMouse(initial.centerX, initial.centerY);
+      const replayed = await readLogoAnimState();
+      const afterTime = replayed.starMascot[0]?.currentTime;
+      assert.equal(replayed.isPlaying, true, "logo button must remain .is-playing after replay");
+      assert.ok(
+        replayed.starMascot.some((a) => a.playState === "running"),
+        "#star-mascot must be running after replay"
+      );
+      assert.ok(
+        typeof afterTime === "number" && afterTime < 250 && afterTime < beforeTime,
+        `expected replayed #star-mascot currentTime < 250ms (was ${beforeTime}ms), got ${afterTime}ms`
+      );
 
-      await cdp.pressKey("2", "Digit2", 50);
-      const kbdModal = await cdp.eval(`({
-        modalHidden: document.getElementById('focus-modal').hidden,
-        name: document.getElementById('focus-name').textContent,
-      })`);
-      assert.equal(kbdModal.modalHidden, false);
-      assert.equal(kbdModal.name, "Peilike");
-      await cdp.pressKey("Escape", "Escape", 27);
+      // 等待完整动画周期结束（4.9s 定时器 + 余量）
+      await delay(5100);
+      const finished = await readLogoAnimState();
+      assert.equal(finished.isPlaying, false, ".is-playing must be removed after animation finishes");
+      assert.equal(finished.starMascot.length, 0, "#star-mascot must have 0 animations after finish");
+      assert.equal(finished.gearWheel.length, 0, "#gear-wheel must have 0 animations after finish");
+      assert.equal(
+        finished.speechBubble.length,
+        0,
+        "#speech-bubble must have 0 animations after finish"
+      );
     });
 
-    await check("5. 非法协议 URL（javascript: / http:）拦截，不写入 #focus-cta href 且清空 #focus-host", async () => {
-      server.setSitesJsOverride(`${originalSitesJs}
+    await check("5. 「今日头条」手动侧向预览轮播交互（确认无自动轮播）", async () => {
+      await cdp.navigate(server.url);
+
+      const initial3 = await readCarouselState(cdp);
+      assert.equal(initial3.isCarousel, true);
+      assert.equal(initial3.counter, "1 / 3");
+      assert.equal(initial3.cards.length, 3);
+      assert.equal(initial3.dots.length, 3);
+      assert.equal(initial3.dots[0].active, true);
+      assert.equal(initial3.dots[0].selected, "true");
+      assert.equal(initial3.dots[1].selected, "false");
+      assert.equal(initial3.dots[2].selected, "false");
+
+      for (const dot of initial3.dots) {
+        assert.equal(dot.role, "tab");
+        assert.ok(
+          dot.ariaLabel?.startsWith("查看第 ") && dot.ariaLabel?.includes("条头条"),
+          `unexpected dot aria-label: ${dot.ariaLabel}`
+        );
+      }
+
+      const widths = new Set(initial3.cards.map((c) => c.offsetWidth));
+      const heights = new Set(initial3.cards.map((c) => c.offsetHeight));
+      assert.equal(widths.size, 1, `expected identical offsetWidth, got ${JSON.stringify([...widths])}`);
+      assert.equal(
+        heights.size,
+        1,
+        `expected identical offsetHeight, got ${JSON.stringify([...heights])}`
+      );
+      assert.ok(initial3.cards[0].offsetWidth > 0 && initial3.cards[0].offsetHeight > 0);
+
+      const activeCard = initial3.cards.find((c) => c.pos === "active");
+      const prevCard = initial3.cards.find((c) => c.pos === "prev");
+      const nextCard = initial3.cards.find((c) => c.pos === "next");
+      assert.equal(activeCard?.id, "headline-1");
+      assert.equal(prevCard?.id, "headline-3");
+      assert.equal(nextCard?.id, "headline-2");
+      assert.equal(activeCard.tabIndex, 0);
+      assert.equal(activeCard.ariaCurrent, "true");
+      assert.equal(activeCard.ariaHidden, null);
+      assert.equal(prevCard.tabIndex, 0);
+      assert.equal(prevCard.ariaCurrent, null);
+      assert.equal(prevCard.ariaHidden, null);
+      assert.equal(nextCard.tabIndex, 0);
+      assert.equal(nextCard.ariaCurrent, null);
+      assert.equal(nextCard.ariaHidden, null);
+
+      assert.ok(
+        Math.abs(activeCard.centerX - initial3.listRect.centerX) <= 2,
+        `active card should be centered: ${activeCard.centerX} vs ${initial3.listRect.centerX}`
+      );
+      assert.ok(
+        prevCard.centerX < activeCard.centerX - 100,
+        `prev centerX (${prevCard.centerX}) must be well left of active (${activeCard.centerX})`
+      );
+      assert.ok(
+        prevCard.right > initial3.listRect.left + 8 && prevCard.right < activeCard.left + 1,
+        "prev card must partially peek on left inside container"
+      );
+      assert.ok(
+        nextCard.centerX > activeCard.centerX + 100,
+        `next centerX (${nextCard.centerX}) must be well right of active (${activeCard.centerX})`
+      );
+      assert.ok(
+        nextCard.left < initial3.listRect.right - 8 &&
+          nextCard.left < initial3.viewportWidth &&
+          nextCard.left > activeCard.right - 1,
+        "next card must partially peek on right inside container"
+      );
+
+      // 点击右侧预备侧卡：只切换到居中 active，不打开弹窗
+      const nextClickX = (nextCard.left + initial3.listRect.right) / 2;
+      const nextClickY = nextCard.centerY;
+      await cdp.clickMouse(nextClickX, nextClickY);
+      const afterNextClick = await readCarouselState(cdp);
+      assert.equal(afterNextClick.modalHidden, true, "clicking next peek card must not open modal");
+      assert.equal(afterNextClick.counter, "2 / 3");
+      assert.equal(afterNextClick.scrollLeft, 0, "clicking peek card must not scroll #event-list");
+      assert.equal(afterNextClick.cards.find((c) => c.id === "headline-2")?.pos, "active");
+      assert.equal(afterNextClick.dots[1].active, true);
+      assert.equal(afterNextClick.dots[1].selected, "true");
+
+      // 点击居中 active 卡：打开弹窗并展示第 2 条头条标题与 meta，Escape 关闭
+      await cdp.eval(`document.querySelector('#event-list .event-card[data-pos="active"]').click()`);
+      const modalOpened = await readCarouselState(cdp);
+      assert.equal(modalOpened.modalHidden, false);
+      assert.equal(modalOpened.modalName, "示例头条二");
+      assert.equal(modalOpened.modalMetaHidden, false);
+      assert.notEqual(modalOpened.modalMetaDisplay, "none");
+      assert.ok(modalOpened.modalMetaText.includes("时间占位"), "headline modal must display meta");
+      await cdp.pressKey("Escape", "Escape", 27);
+      const modalClosed = await readCarouselState(cdp);
+      assert.equal(modalClosed.modalHidden, true);
+
+      // #event-prev 循环切页（2/3 -> 1/3 -> 3/3）
+      await cdp.eval(`document.getElementById('event-prev').click()`);
+      const afterPrev1 = await readCarouselState(cdp);
+      assert.equal(afterPrev1.counter, "1 / 3");
+      assert.equal(afterPrev1.cards.find((c) => c.pos === "active")?.id, "headline-1");
+
+      await cdp.eval(`document.getElementById('event-prev').click()`);
+      const afterPrev2 = await readCarouselState(cdp);
+      assert.equal(afterPrev2.counter, "3 / 3");
+      assert.equal(afterPrev2.cards.find((c) => c.pos === "active")?.id, "headline-3");
+
+      // 分页圆点直达
+      await cdp.eval(`document.querySelectorAll('#event-dots .event-carousel__dot')[1].click()`);
+      const afterDot = await readCarouselState(cdp);
+      assert.equal(afterDot.counter, "2 / 3");
+      assert.equal(afterDot.cards.find((c) => c.pos === "active")?.id, "headline-2");
+
+      // 焦点在 #events-section 内时方向键切换
+      await cdp.eval(
+        `document.querySelector('#event-list .event-card[data-pos="active"]').focus({ preventScroll: true })`
+      );
+      await cdp.pressKey("ArrowRight", "ArrowRight", 39);
+      const afterArrowRight = await readCarouselState(cdp);
+      assert.equal(afterArrowRight.counter, "3 / 3");
+      assert.equal(afterArrowRight.scrollLeft, 0);
+
+      await cdp.pressKey("ArrowLeft", "ArrowLeft", 37);
+      const afterArrowLeft = await readCarouselState(cdp);
+      assert.equal(afterArrowLeft.counter, "2 / 3");
+
+      // 鼠标水平拖拽切页并拦截松手 click（不误开弹窗）
+      const dragCenterX = initial3.listRect.centerX;
+      const dragCenterY = initial3.listRect.centerY;
+      await cdp.dragMouse(dragCenterX + 45, dragCenterY, dragCenterX - 45, dragCenterY);
+      const afterDrag = await readCarouselState(cdp);
+      assert.equal(afterDrag.counter, "3 / 3");
+      assert.equal(afterDrag.cards.find((c) => c.pos === "active")?.id, "headline-3");
+      assert.equal(afterDrag.modalHidden, true, "horizontal drag release must not open modal");
+
+      // 停留 1500ms 确认无自动轮播
+      await delay(1500);
+      const afterIdle = await readCarouselState(cdp);
+      assert.equal(afterIdle.counter, "3 / 3", "carousel must not auto-advance");
+      assert.equal(afterIdle.cards.find((c) => c.pos === "active")?.id, "headline-3");
+    });
+
+    await check("6. 常驻站群双列布局（390px 手机端）、移除 1–9 快捷键与弹窗焦点/安全边界", async () => {
+      try {
+        // 390×844 手机视口双列排版校验
+        await cdp.setViewport(390, 844, true, 1);
+        await cdp.navigate(server.url);
+
+        const layout = await cdp.eval(`(() => {
+          const grid = document.getElementById('site-grid');
+          const gridRect = grid.getBoundingClientRect();
+          const cards = [...document.querySelectorAll('#site-grid .app-card')].map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              id: el.dataset.id,
+              left: r.left,
+              right: r.right,
+              top: r.top,
+              bottom: r.bottom,
+              width: r.width,
+              height: r.height,
+            };
+          });
+          return {
+            gridWidth: gridRect.width,
+            cards,
+          };
+        })()`);
+
+        assert.equal(layout.cards.length, 3);
+        const [card0, card1, card2] = layout.cards;
+        assert.equal(card2.id, "site-3");
+        assert.ok(
+          Math.abs(card1.width - card0.width) <= 2,
+          `card0/card1 widths should match: ${card0.width} vs ${card1.width}`
+        );
+        assert.ok(
+          Math.abs(card2.width - card0.width) <= 2,
+          `card2/card0 widths should match: ${card2.width} vs ${card0.width}`
+        );
+        assert.ok(
+          card2.width < layout.gridWidth * 0.6,
+          `site-3 width (${card2.width}) must not span full container (${layout.gridWidth})`
+        );
+        assert.ok(
+          card2.top > card0.bottom - 1,
+          `site-3 (top=${card2.top}) must be on row 2 below row 1 (bottom=${card0.bottom})`
+        );
+        assert.ok(
+          Math.abs(card2.left - card0.left) <= 2,
+          `site-3 (left=${card2.left}) must align to row 2 left column (card0.left=${card0.left})`
+        );
+
+        // 切回 1280×900 桌面端：按数字键 1、2、3 均不会打开弹窗
+        await cdp.setViewport(1280, 900, false, 1);
+        await cdp.navigate(server.url);
+
+        for (const [key, code, keyCode] of [
+          ["1", "Digit1", 49],
+          ["2", "Digit2", 50],
+          ["3", "Digit3", 51],
+        ]) {
+          await cdp.pressKey(key, code, keyCode);
+          const modalHidden = await cdp.eval(`document.getElementById('focus-modal').hidden`);
+          assert.equal(modalHidden, true, `pressing key "${key}" must not open #focus-modal`);
+        }
+
+        // 点击站点卡片打开弹窗，验证 meta 隐藏、host 为 example.invalid、Escape 关闭并归还焦点
+        await cdp.eval(`document.querySelector('#site-grid .app-card[data-id="site-1"]').click()`);
+        const siteModal = await cdp.eval(`(() => {
+          const modal = document.getElementById('focus-modal');
+          const meta = document.getElementById('focus-meta');
+          const cta = document.getElementById('focus-cta');
+          return {
+            modalHidden: modal.hidden,
+            modalDisplay: getComputedStyle(modal).display,
+            bodyModalOpen: document.body.classList.contains('modal-open'),
+            theme: document.getElementById('focus-card').dataset.theme,
+            name: document.getElementById('focus-name').textContent,
+            metaHidden: meta.hidden,
+            metaDisplay: getComputedStyle(meta).display,
+            ctaHref: cta.getAttribute('href'),
+            host: document.getElementById('focus-host').textContent,
+            featuresCount: document.querySelectorAll('#focus-list li').length,
+            activeId: document.activeElement?.id,
+          };
+        })()`);
+
+        assert.equal(siteModal.modalHidden, false);
+        assert.notEqual(siteModal.modalDisplay, "none");
+        assert.equal(siteModal.bodyModalOpen, true);
+        assert.equal(siteModal.theme, "search");
+        assert.equal(siteModal.name, "示例站点一");
+        assert.equal(siteModal.metaHidden, true);
+        assert.equal(siteModal.metaDisplay, "none");
+        assert.equal(siteModal.ctaHref, "https://example.invalid/");
+        assert.equal(siteModal.host, "example.invalid");
+        assert.equal(siteModal.featuresCount, 3);
+        assert.equal(siteModal.activeId, "focus-close");
+
+        await cdp.pressKey("Escape", "Escape", 27);
+        const afterClose = await cdp.eval(`({
+          modalHidden: document.getElementById('focus-modal').hidden,
+          bodyModalOpen: document.body.classList.contains('modal-open'),
+          activeDataId: document.activeElement?.dataset?.id,
+        })`);
+        assert.equal(afterClose.modalHidden, true);
+        assert.equal(afterClose.bodyModalOpen, false);
+        assert.equal(afterClose.activeDataId, "site-1");
+
+        // 注入非法协议站点，验证拦截
+        server.setSitesJsOverride(`${originalSitesJs}
 window.PEILIGE_SITES.push(
   {
     id: "unsafe-js",
@@ -630,336 +1116,75 @@ window.PEILIGE_SITES.push(
   }
 );
 `);
-      await cdp.navigate(server.url);
-
-      for (const id of ["unsafe-js", "unsafe-http"]) {
-        await cdp.eval(`document.querySelector('#site-grid .app-card[data-id="${id}"]').click()`);
-        const modalState = await cdp.eval(`(() => {
-          const cta = document.getElementById('focus-cta');
-          return {
-            modalHidden: document.getElementById('focus-modal').hidden,
-            hasHref: cta.hasAttribute('href'),
-            href: cta.getAttribute('href'),
-            host: document.getElementById('focus-host').textContent,
-          };
-        })()`);
-        assert.equal(modalState.modalHidden, false, `${id}: modal should open`);
-        assert.equal(modalState.hasHref, false, `${id}: unsafe URL must not set href`);
-        assert.equal(modalState.href, null, `${id}: href attribute must be null`);
-        assert.equal(modalState.host, "", `${id}: #focus-host must be empty`);
-        await cdp.pressKey("Escape", "Escape", 27);
-      }
-
-      server.setSitesJsOverride(null);
-    });
-
-    await check("6. 手机 390px 常驻站群正常双列排版：第 3 张卡片与首张等宽且位于第 2 行左侧", async () => {
-      try {
-        await cdp.send("Emulation.setDeviceMetricsOverride", {
-          width: 390,
-          height: 844,
-          deviceScaleFactor: 1,
-          mobile: true,
-        });
         await cdp.navigate(server.url);
 
-        const layout = await cdp.eval(`(() => {
-          const grid = document.getElementById('site-grid');
-          const gridRect = grid.getBoundingClientRect();
-          const cards = [...document.querySelectorAll('#site-grid .app-card')].map((el) => {
-            const r = el.getBoundingClientRect();
+        for (const id of ["unsafe-js", "unsafe-http"]) {
+          await cdp.eval(`document.querySelector('#site-grid .app-card[data-id="${id}"]').click()`);
+          const modalState = await cdp.eval(`(() => {
+            const cta = document.getElementById('focus-cta');
             return {
-              id: el.dataset.id,
-              left: r.left,
-              right: r.right,
-              top: r.top,
-              bottom: r.bottom,
-              width: r.width,
-              height: r.height,
+              modalHidden: document.getElementById('focus-modal').hidden,
+              hasHref: cta.hasAttribute('href'),
+              href: cta.getAttribute('href'),
+              ariaDisabled: cta.getAttribute('aria-disabled'),
+              host: document.getElementById('focus-host').textContent,
             };
-          });
-          return {
-            gridWidth: gridRect.width,
-            cards,
-          };
-        })()`);
-
-        assert.equal(layout.cards.length, 3);
-        const [card0, card1, card2] = layout.cards;
-        assert.equal(card2.id, "peilixi");
-        assert.ok(
-          Math.abs(card1.width - card0.width) <= 2,
-          `card0/card1 widths should match: ${card0.width} vs ${card1.width}`
-        );
-        assert.ok(
-          Math.abs(card2.width - card0.width) <= 2,
-          `card2/card0 widths should match: ${card2.width} vs ${card0.width}`
-        );
-        assert.ok(
-          card2.width < layout.gridWidth * 0.6,
-          `Peilixi width (${card2.width}) must not span full container (${layout.gridWidth})`
-        );
-        assert.ok(
-          card2.top > card0.bottom - 1,
-          `Peilixi (top=${card2.top}) must be on row 2 below row 1 (bottom=${card0.bottom})`
-        );
-        assert.ok(
-          Math.abs(card2.left - card0.left) <= 2,
-          `Peilixi (left=${card2.left}) must align to row 2 left column (card0.left=${card0.left})`
-        );
+          })()`);
+          assert.equal(modalState.modalHidden, false, `${id}: modal should open`);
+          assert.equal(modalState.hasHref, false, `${id}: unsafe URL must not set href`);
+          assert.equal(modalState.href, null, `${id}: href attribute must be null`);
+          assert.equal(modalState.ariaDisabled, "true", `${id}: aria-disabled should be true`);
+          assert.equal(modalState.host, "", `${id}: #focus-host must be empty`);
+          await cdp.pressKey("Escape", "Escape", 27);
+        }
       } finally {
-        await cdp.send("Emulation.setDeviceMetricsOverride", {
+        server.setSitesJsOverride(null);
+        await cdp.setViewport(1280, 900, false, 1);
+      }
+    });
+
+    await check("7. 视觉截图留存（桌面深色、桌面浅色、手机深色至 .artifacts/）", async () => {
+      fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+      const shots = [
+        {
+          name: "final-desktop-dark.png",
           width: 1280,
           height: 900,
-          deviceScaleFactor: 1,
           mobile: false,
-        });
-      }
-    });
+          scheme: "dark",
+        },
+        {
+          name: "final-desktop-light.png",
+          width: 1280,
+          height: 900,
+          mobile: false,
+          scheme: "light",
+        },
+        {
+          name: "final-mobile-dark.png",
+          width: 390,
+          height: 844,
+          mobile: true,
+          scheme: "dark",
+        },
+      ];
 
-    await check("7. 多活动固定尺寸与侧向预备卡片轮播：单活动默认态、3 活动交互及 2 活动无重复侧卡", async () => {
-      const mockEvent2 = {
-        id: "spring-club",
-        badge: "校园活动",
-        name: "春季社团招新",
-        role: "全校社团百团大战",
-        meta: "3月15日 10:00 · 学院中心广场 · 自由参与",
-        summary: "数十个学生社团集中展示，现场体验并报名加入心仪社团",
-        detail: "春季社团联合招新活动，覆盖科技、文艺、体育与志愿服务方向。",
-        features: ["覆盖全校学生社团", "现场互动体验", "支持线上扫码登记"],
-        url: "https://go.peiligo.com/events/spring-club/",
-        ctaLabel: "查看招新详情",
-        theme: "search",
-        icon: "event",
-      };
-      const mockEvent3 = {
-        id: "photo-exhibition",
-        badge: "主题展览",
-        name: "校园光影摄影展",
-        role: "培黎校园年度影像征集与展出",
-        meta: "4月10日–4月20日 · 图书馆一楼展厅 · 免费观展",
-        summary: "精选师生校园摄影作品集中展出，记录四季校园瞬间",
-        detail: "征集并展出来自全校师生的校园纪实、建筑与人文摄影作品。",
-        features: ["开放师生投稿", "现场人气作品投票", "展期内免费开放"],
-        url: "https://go.peiligo.com/events/photo-exhibition/",
-        ctaLabel: "查看展览信息",
-        theme: "courses",
-        icon: "event",
-      };
-
-      const readCarouselState = () =>
-        cdp.eval(`(() => {
-          const carousel = document.getElementById('event-carousel');
-          const list = document.getElementById('event-list');
-          const nav = document.getElementById('event-nav');
-          const counter = document.getElementById('event-counter');
-          const dotsWrap = document.getElementById('event-dots');
-          const listRect = list.getBoundingClientRect();
-          const cards = [...document.querySelectorAll('#event-list .event-card')].map((el) => {
-            const r = el.getBoundingClientRect();
-            return {
-              id: el.dataset.id,
-              pos: el.hasAttribute('data-pos') ? el.dataset.pos : null,
-              tabIndex: el.tabIndex,
-              ariaHidden: el.getAttribute('aria-hidden'),
-              ariaCurrent: el.getAttribute('aria-current'),
-              offsetWidth: el.offsetWidth,
-              offsetHeight: el.offsetHeight,
-              left: r.left,
-              right: r.right,
-              top: r.top,
-              bottom: r.bottom,
-              centerX: (r.left + r.right) / 2,
-              centerY: (r.top + r.bottom) / 2,
-            };
-          });
-          const dots = [...document.querySelectorAll('#event-dots .event-carousel__dot')].map((el) => ({
-            active: el.classList.contains('is-active'),
-            selected: el.getAttribute('aria-selected'),
-            role: el.getAttribute('role'),
-            ariaLabel: el.getAttribute('aria-label'),
-          }));
-          return {
-            isCarousel: carousel.classList.contains('is-carousel'),
-            navHidden: nav.hidden,
-            navDisplay: getComputedStyle(nav).display,
-            dotsHidden: dotsWrap.hidden,
-            dotsDisplay: getComputedStyle(dotsWrap).display,
-            counter: counter.textContent,
-            scrollLeft: list.scrollLeft,
-            viewportWidth: window.innerWidth,
-            listRect: {
-              left: listRect.left,
-              right: listRect.right,
-              centerX: (listRect.left + listRect.right) / 2,
-            },
-            cards,
-            dots,
-            modalHidden: document.getElementById('focus-modal').hidden,
-            modalName: document.getElementById('focus-name').textContent,
-          };
-        })()`);
-
-      try {
-        // 生产 1 活动默认加载
-        server.setSitesJsOverride(null);
+      await cdp.eval(`localStorage.clear()`);
+      for (const shot of shots) {
+        await cdp.setViewport(shot.width, shot.height, shot.mobile, 2);
+        await cdp.setColorScheme(shot.scheme);
         await cdp.navigate(server.url);
-        const singleState = await readCarouselState();
-        assert.equal(singleState.isCarousel, false);
-        assert.equal(singleState.navHidden, true);
-        assert.equal(singleState.navDisplay, "none");
-        assert.equal(singleState.dotsHidden, true);
-        assert.equal(singleState.dotsDisplay, "none");
-        assert.equal(singleState.cards.length, 1);
-        assert.equal(singleState.cards[0].pos, null);
-
-        // 3 活动场景
-        server.setSitesJsOverride(
-          `${originalSitesJs}\nwindow.PEILIGE_EVENTS.push(${JSON.stringify(mockEvent2)}, ${JSON.stringify(mockEvent3)});\n`
+        await cdp.eval(
+          "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
         );
-        await cdp.navigate(server.url);
-
-        const initial3 = await readCarouselState();
-        assert.equal(initial3.isCarousel, true);
-        assert.equal(initial3.navHidden, false);
-        assert.notEqual(initial3.navDisplay, "none");
-        assert.equal(initial3.dotsHidden, false);
-        assert.notEqual(initial3.dotsDisplay, "none");
-        assert.equal(initial3.counter, "1 / 3");
-        assert.equal(initial3.cards.length, 3);
-        assert.equal(initial3.dots.length, 3);
-        assert.equal(initial3.dots[0].active, true);
-        assert.equal(initial3.dots[0].selected, "true");
-        assert.equal(initial3.dots[1].selected, "false");
-        assert.equal(initial3.dots[2].selected, "false");
-        assert.equal(initial3.dots[0].role, "tab");
-        assert.equal(initial3.dots[0].ariaLabel, "查看第 1 个活动：开造");
-
-        const widths = new Set(initial3.cards.map((c) => c.offsetWidth));
-        const heights = new Set(initial3.cards.map((c) => c.offsetHeight));
-        assert.equal(widths.size, 1, `expected identical offsetWidth, got ${JSON.stringify([...widths])}`);
-        assert.equal(heights.size, 1, `expected identical offsetHeight, got ${JSON.stringify([...heights])}`);
-        assert.ok(initial3.cards[0].offsetWidth > 0 && initial3.cards[0].offsetHeight > 0);
-
-        const activeCard = initial3.cards.find((c) => c.pos === "active");
-        const prevCard = initial3.cards.find((c) => c.pos === "prev");
-        const nextCard = initial3.cards.find((c) => c.pos === "next");
-        assert.equal(activeCard?.id, "kaizao");
-        assert.equal(prevCard?.id, "photo-exhibition");
-        assert.equal(nextCard?.id, "spring-club");
-        assert.equal(activeCard.tabIndex, 0);
-        assert.equal(activeCard.ariaCurrent, "true");
-        assert.equal(activeCard.ariaHidden, null);
-        assert.equal(prevCard.tabIndex, 0);
-        assert.equal(prevCard.ariaCurrent, null);
-        assert.equal(prevCard.ariaHidden, null);
-        assert.equal(nextCard.tabIndex, 0);
-        assert.equal(nextCard.ariaCurrent, null);
-        assert.equal(nextCard.ariaHidden, null);
-
-        assert.ok(
-          Math.abs(activeCard.centerX - initial3.listRect.centerX) <= 2,
-          `active card should be centered: ${activeCard.centerX} vs ${initial3.listRect.centerX}`
+        const outPath = path.join(ARTIFACTS_DIR, shot.name);
+        const buf = await cdp.saveScreenshot(outPath);
+        assert.ok(buf.length > 1024, `${shot.name}: screenshot unexpectedly small (${buf.length} bytes)`);
+        assert.deepEqual(
+          buf.subarray(0, 8),
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          `${shot.name}: invalid PNG header`
         );
-        assert.ok(
-          prevCard.centerX < activeCard.centerX - 100,
-          `prev centerX (${prevCard.centerX}) must be well left of active (${activeCard.centerX})`
-        );
-        assert.ok(
-          prevCard.right > initial3.listRect.left + 8 && prevCard.right < activeCard.left + 1,
-          `prev card must partially peek on left inside container`
-        );
-        assert.ok(
-          nextCard.centerX > activeCard.centerX + 100,
-          `next centerX (${nextCard.centerX}) must be well right of active (${activeCard.centerX})`
-        );
-        assert.ok(
-          nextCard.left < initial3.listRect.right - 8 &&
-            nextCard.left < initial3.viewportWidth &&
-            nextCard.left > activeCard.right - 1,
-          `next card must partially peek on right inside container`
-        );
-
-        // 点击右侧预备卡：只切换到居中 active，不打开弹窗
-        const nextClickX = (nextCard.left + initial3.listRect.right) / 2;
-        const nextClickY = nextCard.centerY;
-        await cdp.clickMouse(nextClickX, nextClickY);
-        const afterNextClick = await readCarouselState();
-        assert.equal(afterNextClick.modalHidden, true, "clicking next peek card must not open modal");
-        assert.equal(afterNextClick.counter, "2 / 3");
-        assert.equal(afterNextClick.scrollLeft, 0, "clicking peek card must not scroll #event-list");
-        assert.equal(
-          afterNextClick.cards.find((c) => c.id === "spring-club")?.pos,
-          "active"
-        );
-        assert.equal(afterNextClick.dots[1].active, true);
-        assert.equal(afterNextClick.dots[1].selected, "true");
-
-        // 再点击当前居中 active 卡：打开弹窗并展示第 2 个活动名称，Escape 关闭
-        await cdp.eval(`document.querySelector('#event-list .event-card[data-pos="active"]').click()`);
-        const modalOpened = await readCarouselState();
-        assert.equal(modalOpened.modalHidden, false);
-        assert.equal(modalOpened.modalName, "春季社团招新");
-        await cdp.pressKey("Escape", "Escape", 27);
-        const modalClosed = await readCarouselState();
-        assert.equal(modalClosed.modalHidden, true);
-
-        // 点击 #event-prev 验证循环切换（2/3 -> 1/3 -> 3/3）
-        await cdp.eval(`document.getElementById('event-prev').click()`);
-        const afterPrev1 = await readCarouselState();
-        assert.equal(afterPrev1.counter, "1 / 3");
-        assert.equal(afterPrev1.cards.find((c) => c.pos === "active")?.id, "kaizao");
-
-        await cdp.eval(`document.getElementById('event-prev').click()`);
-        const afterPrev2 = await readCarouselState();
-        assert.equal(afterPrev2.counter, "3 / 3");
-        assert.equal(afterPrev2.cards.find((c) => c.pos === "active")?.id, "photo-exhibition");
-
-        // 点击分页圆点直接跳转
-        await cdp.eval(`document.querySelectorAll('#event-dots .event-carousel__dot')[1].click()`);
-        const afterDot = await readCarouselState();
-        assert.equal(afterDot.counter, "2 / 3");
-        assert.equal(afterDot.cards.find((c) => c.pos === "active")?.id, "spring-club");
-
-        // 焦点在 #events-section 内时方向键切换
-        await cdp.eval(`document.querySelector('#event-list .event-card[data-pos="active"]').focus({ preventScroll: true })`);
-        await cdp.pressKey("ArrowRight", "ArrowRight", 39);
-        const afterArrowRight = await readCarouselState();
-        assert.equal(afterArrowRight.counter, "3 / 3");
-        assert.equal(afterArrowRight.scrollLeft, 0);
-        await cdp.pressKey("ArrowLeft", "ArrowLeft", 37);
-        const afterArrowLeft = await readCarouselState();
-        assert.equal(afterArrowLeft.counter, "2 / 3");
-
-        // 水平拖拽切页且拦截松手 click（不误开弹窗）
-        const activeCenterX = initial3.listRect.centerX;
-        const activeCenterY = activeCard.centerY;
-        await cdp.dragMouse(activeCenterX + 40, activeCenterY, activeCenterX - 40, activeCenterY);
-        const afterDrag = await readCarouselState();
-        assert.equal(afterDrag.counter, "3 / 3");
-        assert.equal(afterDrag.modalHidden, true, "horizontal drag release must not open modal");
-
-        // 2 活动场景：不出现重复侧卡
-        server.setSitesJsOverride(
-          `${originalSitesJs}\nwindow.PEILIGE_EVENTS.push(${JSON.stringify(mockEvent2)});\n`
-        );
-        await cdp.navigate(server.url);
-
-        const twoInitial = await readCarouselState();
-        assert.equal(twoInitial.isCarousel, true);
-        assert.equal(twoInitial.counter, "1 / 2");
-        assert.equal(twoInitial.cards.filter((c) => c.pos === "active").length, 1);
-        assert.equal(twoInitial.cards.filter((c) => c.pos === "next").length, 1);
-        assert.equal(twoInitial.cards.filter((c) => c.pos === "prev").length, 0);
-
-        await cdp.eval(`document.getElementById('event-next').click()`);
-        const twoNext = await readCarouselState();
-        assert.equal(twoNext.counter, "2 / 2");
-        assert.equal(twoNext.cards.filter((c) => c.pos === "active").length, 1);
-        assert.equal(twoNext.cards.filter((c) => c.pos === "prev").length, 1);
-        assert.equal(twoNext.cards.filter((c) => c.pos === "next").length, 0);
-      } finally {
-        server.setSitesJsOverride(null);
       }
     });
 
@@ -968,8 +1193,13 @@ window.PEILIGE_SITES.push(
       0,
       `Uncaught page exceptions detected: ${cdp.pageExceptions.join("; ")}`
     );
+    assert.equal(
+      cdp.cspViolations.length,
+      0,
+      `CSP violations detected: ${cdp.cspViolations.join("; ")}`
+    );
 
-    console.log(`\nALL ${results.length} CHECKS PASSED (0 page exceptions).`);
+    console.log(`\nALL ${results.length} CHECKS PASSED (0 page exceptions, 0 CSP violations).`);
   } finally {
     cdp.close();
     await chrome.close();

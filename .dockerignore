@@ -1,0 +1,22 @@
+# Version control & local metadata
+.git
+.gitignore
+.dockerignore
+.DS_Store
+
+# Not part of the runtime image (docs, PRD, Playwright evidence, local references & tooling)
+docs
+.playwright-cli
+README.md
+LICENSE
+peilige_V2
+prototypes
+.artifacts
+.agents
+.claude
+AGENTS.md
+tests
+
+# Compose-local overrides must never enter the build context.
+# NOTE: deploy/ itself must stay in the context — deploy/Caddyfile is COPYed.
+deploy/.env
