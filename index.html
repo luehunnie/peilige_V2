@@ -46,8 +46,24 @@
       <section id="events-section" class="deck-section deck-section--events" aria-labelledby="events-heading" hidden>
         <div class="deck-section__head">
           <h2 id="events-heading" class="deck-section__title">重要活动</h2>
+          <div id="event-nav" class="event-carousel__nav" hidden>
+            <span id="event-counter" class="event-carousel__counter" aria-live="polite"></span>
+            <button id="event-prev" class="event-carousel__btn" type="button" aria-label="上一个活动">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15 18l-6-6 6-6"/>
+              </svg>
+            </button>
+            <button id="event-next" class="event-carousel__btn" type="button" aria-label="下一个活动">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 18l6-6-6-6"/>
+              </svg>
+            </button>
+          </div>
         </div>
-        <div id="event-list" class="event-list"></div>
+        <div id="event-carousel" class="event-carousel" role="region" aria-roledescription="carousel" aria-label="重要活动轮播">
+          <div id="event-list" class="event-list"></div>
+        </div>
+        <div id="event-dots" class="event-carousel__dots" role="tablist" aria-label="切换活动" hidden></div>
       </section>
 
       <section class="deck-section deck-section--sites" aria-labelledby="sites-heading">
