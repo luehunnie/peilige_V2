@@ -3,6 +3,7 @@
 
   const THEME_KEY = "peilige-theme";
   const SVG_NS = "http://www.w3.org/2000/svg";
+  const LOGO_ANIM_DURATION_MS = 4900;
 
   const ICON_SHAPES = {
     search: [
@@ -28,6 +29,7 @@
   const sites = Array.isArray(window.PEILIGE_SITES) ? window.PEILIGE_SITES : [];
   const events = Array.isArray(window.PEILIGE_EVENTS) ? window.PEILIGE_EVENTS : [];
 
+  const brandLogoBtn = document.getElementById("brand-logo-btn");
   const themeToggle = document.getElementById("theme-toggle");
   const eventsSection = document.getElementById("events-section");
   const eventCarousel = document.getElementById("event-carousel");
@@ -56,9 +58,9 @@
   const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
   const eventCards = [];
   const eventDotButtons = [];
-  const siteCards = [];
   let activeEventIndex = 0;
   let lastTrigger = null;
+  let logoAnimTimer = null;
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -129,6 +131,22 @@
       if (!document.documentElement.dataset.theme) {
         syncThemeToggleLabel();
       }
+    });
+  }
+
+  function initBrandLogo() {
+    if (!brandLogoBtn) return;
+    brandLogoBtn.addEventListener("click", () => {
+      if (logoAnimTimer !== null) {
+        clearTimeout(logoAnimTimer);
+      }
+      brandLogoBtn.classList.remove("is-playing");
+      void brandLogoBtn.offsetWidth;
+      brandLogoBtn.classList.add("is-playing");
+      logoAnimTimer = setTimeout(() => {
+        brandLogoBtn.classList.remove("is-playing");
+        logoAnimTimer = null;
+      }, LOGO_ANIM_DURATION_MS);
     });
   }
 
@@ -269,7 +287,7 @@
       const dot = el("button", "event-carousel__dot");
       dot.type = "button";
       dot.setAttribute("role", "tab");
-      dot.setAttribute("aria-label", `查看第 ${index + 1} 个活动：${item.name || ""}`);
+      dot.setAttribute("aria-label", `查看第 ${index + 1} 条头条：${item.name || ""}`);
       dot.addEventListener("click", () => setActiveEvent(index));
       eventDotButtons.push(dot);
       dotFragment.appendChild(dot);
@@ -354,10 +372,9 @@
 
   function renderSites() {
     siteGrid.replaceChildren();
-    siteCards.length = 0;
 
     const fragment = document.createDocumentFragment();
-    sites.forEach((item, index) => {
+    for (const item of sites) {
       const button = el("button", "app-card");
       button.type = "button";
       if (item.id) button.dataset.id = item.id;
@@ -372,9 +389,6 @@
       if (item.kind) {
         row.appendChild(el("span", "app-card__kind", item.kind));
       }
-      if (index < 9) {
-        row.appendChild(el("kbd", "app-card__kbd", String(index + 1)));
-      }
 
       const body = el("span", "app-card__body");
       body.appendChild(el("span", "app-card__name", item.name));
@@ -384,9 +398,8 @@
 
       button.append(row, body);
       button.addEventListener("click", () => openModal(item, button));
-      siteCards.push(button);
       fragment.appendChild(button);
-    });
+    }
     siteGrid.appendChild(fragment);
   }
 
@@ -517,20 +530,12 @@
         } else if (focusedDot) {
           eventDotButtons[activeEventIndex].focus({ preventScroll: true });
         }
-        return;
-      }
-
-      if (event.key >= "1" && event.key <= "9") {
-        const index = Number(event.key) - 1;
-        if (index < sites.length) {
-          event.preventDefault();
-          openModal(sites[index], siteCards[index]);
-        }
       }
     });
   }
 
   initTheme();
+  initBrandLogo();
   renderEvents();
   bindEventCarousel();
   renderSites();
