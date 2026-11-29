@@ -147,7 +147,7 @@ async function launchChrome(chromePath) {
           done();
         });
       });
-      fs.rmSync(userDataDir, { recursive: true, force: true });
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     },
   };
 }
