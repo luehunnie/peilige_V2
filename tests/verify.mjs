@@ -276,6 +276,65 @@ class CDPClient {
     });
   }
 
+  async clickMouse(x, y) {
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x,
+      y,
+      button: "none",
+      buttons: 0,
+    });
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x,
+      y,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    });
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x,
+      y,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+    });
+  }
+
+  async dragMouse(x1, y1, x2, y2) {
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: x1,
+      y: y1,
+      button: "none",
+      buttons: 0,
+    });
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: x1,
+      y: y1,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    });
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: x2,
+      y: y2,
+      button: "left",
+      buttons: 1,
+    });
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: x2,
+      y: y2,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+    });
+  }
+
   close() {
     this.ws.close();
   }
@@ -592,6 +651,316 @@ window.PEILIGE_SITES.push(
       }
 
       server.setSitesJsOverride(null);
+    });
+
+    await check("6. 手机 390px 常驻站群正常双列排版：第 3 张卡片与首张等宽且位于第 2 行左侧", async () => {
+      try {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 1,
+          mobile: true,
+        });
+        await cdp.navigate(server.url);
+
+        const layout = await cdp.eval(`(() => {
+          const grid = document.getElementById('site-grid');
+          const gridRect = grid.getBoundingClientRect();
+          const cards = [...document.querySelectorAll('#site-grid .app-card')].map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              id: el.dataset.id,
+              left: r.left,
+              right: r.right,
+              top: r.top,
+              bottom: r.bottom,
+              width: r.width,
+              height: r.height,
+            };
+          });
+          return {
+            gridWidth: gridRect.width,
+            cards,
+          };
+        })()`);
+
+        assert.equal(layout.cards.length, 3);
+        const [card0, card1, card2] = layout.cards;
+        assert.equal(card2.id, "peilixi");
+        assert.ok(
+          Math.abs(card1.width - card0.width) <= 2,
+          `card0/card1 widths should match: ${card0.width} vs ${card1.width}`
+        );
+        assert.ok(
+          Math.abs(card2.width - card0.width) <= 2,
+          `card2/card0 widths should match: ${card2.width} vs ${card0.width}`
+        );
+        assert.ok(
+          card2.width < layout.gridWidth * 0.6,
+          `Peilixi width (${card2.width}) must not span full container (${layout.gridWidth})`
+        );
+        assert.ok(
+          card2.top > card0.bottom - 1,
+          `Peilixi (top=${card2.top}) must be on row 2 below row 1 (bottom=${card0.bottom})`
+        );
+        assert.ok(
+          Math.abs(card2.left - card0.left) <= 2,
+          `Peilixi (left=${card2.left}) must align to row 2 left column (card0.left=${card0.left})`
+        );
+      } finally {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: 1280,
+          height: 900,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+      }
+    });
+
+    await check("7. 多活动固定尺寸与侧向预备卡片轮播：单活动默认态、3 活动交互及 2 活动无重复侧卡", async () => {
+      const mockEvent2 = {
+        id: "spring-club",
+        badge: "校园活动",
+        name: "春季社团招新",
+        role: "全校社团百团大战",
+        meta: "3月15日 10:00 · 学院中心广场 · 自由参与",
+        summary: "数十个学生社团集中展示，现场体验并报名加入心仪社团",
+        detail: "春季社团联合招新活动，覆盖科技、文艺、体育与志愿服务方向。",
+        features: ["覆盖全校学生社团", "现场互动体验", "支持线上扫码登记"],
+        url: "https://go.peiligo.com/events/spring-club/",
+        ctaLabel: "查看招新详情",
+        theme: "search",
+        icon: "event",
+      };
+      const mockEvent3 = {
+        id: "photo-exhibition",
+        badge: "主题展览",
+        name: "校园光影摄影展",
+        role: "培黎校园年度影像征集与展出",
+        meta: "4月10日–4月20日 · 图书馆一楼展厅 · 免费观展",
+        summary: "精选师生校园摄影作品集中展出，记录四季校园瞬间",
+        detail: "征集并展出来自全校师生的校园纪实、建筑与人文摄影作品。",
+        features: ["开放师生投稿", "现场人气作品投票", "展期内免费开放"],
+        url: "https://go.peiligo.com/events/photo-exhibition/",
+        ctaLabel: "查看展览信息",
+        theme: "courses",
+        icon: "event",
+      };
+
+      const readCarouselState = () =>
+        cdp.eval(`(() => {
+          const carousel = document.getElementById('event-carousel');
+          const list = document.getElementById('event-list');
+          const nav = document.getElementById('event-nav');
+          const counter = document.getElementById('event-counter');
+          const dotsWrap = document.getElementById('event-dots');
+          const listRect = list.getBoundingClientRect();
+          const cards = [...document.querySelectorAll('#event-list .event-card')].map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              id: el.dataset.id,
+              pos: el.hasAttribute('data-pos') ? el.dataset.pos : null,
+              tabIndex: el.tabIndex,
+              ariaHidden: el.getAttribute('aria-hidden'),
+              ariaCurrent: el.getAttribute('aria-current'),
+              offsetWidth: el.offsetWidth,
+              offsetHeight: el.offsetHeight,
+              left: r.left,
+              right: r.right,
+              top: r.top,
+              bottom: r.bottom,
+              centerX: (r.left + r.right) / 2,
+              centerY: (r.top + r.bottom) / 2,
+            };
+          });
+          const dots = [...document.querySelectorAll('#event-dots .event-carousel__dot')].map((el) => ({
+            active: el.classList.contains('is-active'),
+            selected: el.getAttribute('aria-selected'),
+            role: el.getAttribute('role'),
+            ariaLabel: el.getAttribute('aria-label'),
+          }));
+          return {
+            isCarousel: carousel.classList.contains('is-carousel'),
+            navHidden: nav.hidden,
+            navDisplay: getComputedStyle(nav).display,
+            dotsHidden: dotsWrap.hidden,
+            dotsDisplay: getComputedStyle(dotsWrap).display,
+            counter: counter.textContent,
+            scrollLeft: list.scrollLeft,
+            viewportWidth: window.innerWidth,
+            listRect: {
+              left: listRect.left,
+              right: listRect.right,
+              centerX: (listRect.left + listRect.right) / 2,
+            },
+            cards,
+            dots,
+            modalHidden: document.getElementById('focus-modal').hidden,
+            modalName: document.getElementById('focus-name').textContent,
+          };
+        })()`);
+
+      try {
+        // 生产 1 活动默认加载
+        server.setSitesJsOverride(null);
+        await cdp.navigate(server.url);
+        const singleState = await readCarouselState();
+        assert.equal(singleState.isCarousel, false);
+        assert.equal(singleState.navHidden, true);
+        assert.equal(singleState.navDisplay, "none");
+        assert.equal(singleState.dotsHidden, true);
+        assert.equal(singleState.dotsDisplay, "none");
+        assert.equal(singleState.cards.length, 1);
+        assert.equal(singleState.cards[0].pos, null);
+
+        // 3 活动场景
+        server.setSitesJsOverride(
+          `${originalSitesJs}\nwindow.PEILIGE_EVENTS.push(${JSON.stringify(mockEvent2)}, ${JSON.stringify(mockEvent3)});\n`
+        );
+        await cdp.navigate(server.url);
+
+        const initial3 = await readCarouselState();
+        assert.equal(initial3.isCarousel, true);
+        assert.equal(initial3.navHidden, false);
+        assert.notEqual(initial3.navDisplay, "none");
+        assert.equal(initial3.dotsHidden, false);
+        assert.notEqual(initial3.dotsDisplay, "none");
+        assert.equal(initial3.counter, "1 / 3");
+        assert.equal(initial3.cards.length, 3);
+        assert.equal(initial3.dots.length, 3);
+        assert.equal(initial3.dots[0].active, true);
+        assert.equal(initial3.dots[0].selected, "true");
+        assert.equal(initial3.dots[1].selected, "false");
+        assert.equal(initial3.dots[2].selected, "false");
+        assert.equal(initial3.dots[0].role, "tab");
+        assert.equal(initial3.dots[0].ariaLabel, "查看第 1 个活动：开造");
+
+        const widths = new Set(initial3.cards.map((c) => c.offsetWidth));
+        const heights = new Set(initial3.cards.map((c) => c.offsetHeight));
+        assert.equal(widths.size, 1, `expected identical offsetWidth, got ${JSON.stringify([...widths])}`);
+        assert.equal(heights.size, 1, `expected identical offsetHeight, got ${JSON.stringify([...heights])}`);
+        assert.ok(initial3.cards[0].offsetWidth > 0 && initial3.cards[0].offsetHeight > 0);
+
+        const activeCard = initial3.cards.find((c) => c.pos === "active");
+        const prevCard = initial3.cards.find((c) => c.pos === "prev");
+        const nextCard = initial3.cards.find((c) => c.pos === "next");
+        assert.equal(activeCard?.id, "kaizao");
+        assert.equal(prevCard?.id, "photo-exhibition");
+        assert.equal(nextCard?.id, "spring-club");
+        assert.equal(activeCard.tabIndex, 0);
+        assert.equal(activeCard.ariaCurrent, "true");
+        assert.equal(activeCard.ariaHidden, null);
+        assert.equal(prevCard.tabIndex, 0);
+        assert.equal(prevCard.ariaCurrent, null);
+        assert.equal(prevCard.ariaHidden, null);
+        assert.equal(nextCard.tabIndex, 0);
+        assert.equal(nextCard.ariaCurrent, null);
+        assert.equal(nextCard.ariaHidden, null);
+
+        assert.ok(
+          Math.abs(activeCard.centerX - initial3.listRect.centerX) <= 2,
+          `active card should be centered: ${activeCard.centerX} vs ${initial3.listRect.centerX}`
+        );
+        assert.ok(
+          prevCard.centerX < activeCard.centerX - 100,
+          `prev centerX (${prevCard.centerX}) must be well left of active (${activeCard.centerX})`
+        );
+        assert.ok(
+          prevCard.right > initial3.listRect.left + 8 && prevCard.right < activeCard.left + 1,
+          `prev card must partially peek on left inside container`
+        );
+        assert.ok(
+          nextCard.centerX > activeCard.centerX + 100,
+          `next centerX (${nextCard.centerX}) must be well right of active (${activeCard.centerX})`
+        );
+        assert.ok(
+          nextCard.left < initial3.listRect.right - 8 &&
+            nextCard.left < initial3.viewportWidth &&
+            nextCard.left > activeCard.right - 1,
+          `next card must partially peek on right inside container`
+        );
+
+        // 点击右侧预备卡：只切换到居中 active，不打开弹窗
+        const nextClickX = (nextCard.left + initial3.listRect.right) / 2;
+        const nextClickY = nextCard.centerY;
+        await cdp.clickMouse(nextClickX, nextClickY);
+        const afterNextClick = await readCarouselState();
+        assert.equal(afterNextClick.modalHidden, true, "clicking next peek card must not open modal");
+        assert.equal(afterNextClick.counter, "2 / 3");
+        assert.equal(afterNextClick.scrollLeft, 0, "clicking peek card must not scroll #event-list");
+        assert.equal(
+          afterNextClick.cards.find((c) => c.id === "spring-club")?.pos,
+          "active"
+        );
+        assert.equal(afterNextClick.dots[1].active, true);
+        assert.equal(afterNextClick.dots[1].selected, "true");
+
+        // 再点击当前居中 active 卡：打开弹窗并展示第 2 个活动名称，Escape 关闭
+        await cdp.eval(`document.querySelector('#event-list .event-card[data-pos="active"]').click()`);
+        const modalOpened = await readCarouselState();
+        assert.equal(modalOpened.modalHidden, false);
+        assert.equal(modalOpened.modalName, "春季社团招新");
+        await cdp.pressKey("Escape", "Escape", 27);
+        const modalClosed = await readCarouselState();
+        assert.equal(modalClosed.modalHidden, true);
+
+        // 点击 #event-prev 验证循环切换（2/3 -> 1/3 -> 3/3）
+        await cdp.eval(`document.getElementById('event-prev').click()`);
+        const afterPrev1 = await readCarouselState();
+        assert.equal(afterPrev1.counter, "1 / 3");
+        assert.equal(afterPrev1.cards.find((c) => c.pos === "active")?.id, "kaizao");
+
+        await cdp.eval(`document.getElementById('event-prev').click()`);
+        const afterPrev2 = await readCarouselState();
+        assert.equal(afterPrev2.counter, "3 / 3");
+        assert.equal(afterPrev2.cards.find((c) => c.pos === "active")?.id, "photo-exhibition");
+
+        // 点击分页圆点直接跳转
+        await cdp.eval(`document.querySelectorAll('#event-dots .event-carousel__dot')[1].click()`);
+        const afterDot = await readCarouselState();
+        assert.equal(afterDot.counter, "2 / 3");
+        assert.equal(afterDot.cards.find((c) => c.pos === "active")?.id, "spring-club");
+
+        // 焦点在 #events-section 内时方向键切换
+        await cdp.eval(`document.querySelector('#event-list .event-card[data-pos="active"]').focus({ preventScroll: true })`);
+        await cdp.pressKey("ArrowRight", "ArrowRight", 39);
+        const afterArrowRight = await readCarouselState();
+        assert.equal(afterArrowRight.counter, "3 / 3");
+        assert.equal(afterArrowRight.scrollLeft, 0);
+        await cdp.pressKey("ArrowLeft", "ArrowLeft", 37);
+        const afterArrowLeft = await readCarouselState();
+        assert.equal(afterArrowLeft.counter, "2 / 3");
+
+        // 水平拖拽切页且拦截松手 click（不误开弹窗）
+        const activeCenterX = initial3.listRect.centerX;
+        const activeCenterY = activeCard.centerY;
+        await cdp.dragMouse(activeCenterX + 40, activeCenterY, activeCenterX - 40, activeCenterY);
+        const afterDrag = await readCarouselState();
+        assert.equal(afterDrag.counter, "3 / 3");
+        assert.equal(afterDrag.modalHidden, true, "horizontal drag release must not open modal");
+
+        // 2 活动场景：不出现重复侧卡
+        server.setSitesJsOverride(
+          `${originalSitesJs}\nwindow.PEILIGE_EVENTS.push(${JSON.stringify(mockEvent2)});\n`
+        );
+        await cdp.navigate(server.url);
+
+        const twoInitial = await readCarouselState();
+        assert.equal(twoInitial.isCarousel, true);
+        assert.equal(twoInitial.counter, "1 / 2");
+        assert.equal(twoInitial.cards.filter((c) => c.pos === "active").length, 1);
+        assert.equal(twoInitial.cards.filter((c) => c.pos === "next").length, 1);
+        assert.equal(twoInitial.cards.filter((c) => c.pos === "prev").length, 0);
+
+        await cdp.eval(`document.getElementById('event-next').click()`);
+        const twoNext = await readCarouselState();
+        assert.equal(twoNext.counter, "2 / 2");
+        assert.equal(twoNext.cards.filter((c) => c.pos === "active").length, 1);
+        assert.equal(twoNext.cards.filter((c) => c.pos === "prev").length, 1);
+        assert.equal(twoNext.cards.filter((c) => c.pos === "next").length, 0);
+      } finally {
+        server.setSitesJsOverride(null);
+      }
     });
 
     assert.equal(

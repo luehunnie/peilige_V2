@@ -30,7 +30,13 @@
 
   const themeToggle = document.getElementById("theme-toggle");
   const eventsSection = document.getElementById("events-section");
+  const eventCarousel = document.getElementById("event-carousel");
   const eventList = document.getElementById("event-list");
+  const eventNav = document.getElementById("event-nav");
+  const eventCounter = document.getElementById("event-counter");
+  const eventPrev = document.getElementById("event-prev");
+  const eventNext = document.getElementById("event-next");
+  const eventDots = document.getElementById("event-dots");
   const siteGrid = document.getElementById("site-grid");
 
   const focusModal = document.getElementById("focus-modal");
@@ -48,7 +54,10 @@
   const focusHost = document.getElementById("focus-host");
 
   const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+  const eventCards = [];
+  const eventDotButtons = [];
   const siteCards = [];
+  let activeEventIndex = 0;
   let lastTrigger = null;
 
   function el(tag, className, text) {
@@ -123,47 +132,224 @@
     });
   }
 
+  function getEventPosition(index, activeIndex, total) {
+    if (index === activeIndex) return "active";
+    if (total === 2) {
+      return activeIndex === 0 ? "next" : "prev";
+    }
+    const diff = (index - activeIndex + total) % total;
+    if (diff === 1) return "next";
+    if (diff === total - 1) return "prev";
+    return diff <= Math.floor(total / 2) ? "far-next" : "far-prev";
+  }
+
+  function syncEventCarousel() {
+    const total = events.length;
+    eventCards.forEach((card, index) => {
+      const pos = getEventPosition(index, activeEventIndex, total);
+      card.dataset.pos = pos;
+      if (pos === "active") {
+        card.tabIndex = 0;
+        card.removeAttribute("aria-hidden");
+        card.setAttribute("aria-current", "true");
+      } else if (pos === "prev" || pos === "next") {
+        card.tabIndex = 0;
+        card.removeAttribute("aria-hidden");
+        card.removeAttribute("aria-current");
+      } else {
+        card.tabIndex = -1;
+        card.setAttribute("aria-hidden", "true");
+        card.removeAttribute("aria-current");
+      }
+    });
+
+    eventCounter.textContent = `${activeEventIndex + 1} / ${total}`;
+
+    eventDotButtons.forEach((dot, index) => {
+      const isActive = index === activeEventIndex;
+      dot.classList.toggle("is-active", isActive);
+      dot.setAttribute("aria-selected", String(isActive));
+    });
+  }
+
+  function setActiveEvent(nextIndex) {
+    const total = events.length;
+    if (total < 2) return;
+    const normalized = ((nextIndex % total) + total) % total;
+    if (normalized === activeEventIndex) return;
+    activeEventIndex = normalized;
+    syncEventCarousel();
+  }
+
+  function stepEvent(delta) {
+    setActiveEvent(activeEventIndex + delta);
+  }
+
+  function createEventCard(item) {
+    const button = el("button", "event-card");
+    button.type = "button";
+    if (item.id) button.dataset.id = item.id;
+    if (item.theme) button.dataset.theme = item.theme;
+
+    const iconBox = el("span", "event-card__icon");
+    iconBox.setAttribute("aria-hidden", "true");
+    iconBox.appendChild(createIcon(item.icon));
+
+    const main = el("span", "event-card__main");
+    const top = el("span", "event-card__top");
+    if (item.badge) {
+      top.appendChild(el("span", "event-card__badge", item.badge));
+    }
+    top.appendChild(el("span", "event-card__name", item.name));
+    main.appendChild(top);
+
+    if (item.meta) {
+      main.appendChild(el("span", "event-card__meta", item.meta));
+    }
+    if (item.summary) {
+      main.appendChild(el("span", "event-card__summary", item.summary));
+    }
+
+    const action = el("span", "event-card__action", "了解详情 ▸");
+    button.append(iconBox, main, action);
+    return button;
+  }
+
   function renderEvents() {
     eventList.replaceChildren();
+    eventDots.replaceChildren();
+    eventCards.length = 0;
+    eventDotButtons.length = 0;
+    activeEventIndex = 0;
+
     if (events.length === 0) {
       eventsSection.hidden = true;
+      eventNav.hidden = true;
+      eventDots.hidden = true;
+      eventCarousel.classList.remove("is-carousel");
+      eventCounter.textContent = "";
       return;
     }
 
     eventsSection.hidden = false;
-    const fragment = document.createDocumentFragment();
-    for (const item of events) {
-      const button = el("button", "event-card");
-      button.type = "button";
-      if (item.id) button.dataset.id = item.id;
-      if (item.theme) button.dataset.theme = item.theme;
 
-      const iconBox = el("span", "event-card__icon");
-      iconBox.setAttribute("aria-hidden", "true");
-      iconBox.appendChild(createIcon(item.icon));
+    if (events.length === 1) {
+      eventNav.hidden = true;
+      eventDots.hidden = true;
+      eventCarousel.classList.remove("is-carousel");
+      eventCounter.textContent = "";
 
-      const main = el("span", "event-card__main");
-      const top = el("span", "event-card__top");
-      if (item.badge) {
-        top.appendChild(el("span", "event-card__badge", item.badge));
-      }
-      top.appendChild(el("span", "event-card__name", item.name));
-      main.appendChild(top);
-
-      if (item.meta) {
-        main.appendChild(el("span", "event-card__meta", item.meta));
-      }
-      if (item.summary) {
-        main.appendChild(el("span", "event-card__summary", item.summary));
-      }
-
-      const action = el("span", "event-card__action", "了解详情 ▸");
-
-      button.append(iconBox, main, action);
+      const item = events[0];
+      const button = createEventCard(item);
       button.addEventListener("click", () => openModal(item, button));
-      fragment.appendChild(button);
+      eventCards.push(button);
+      eventList.appendChild(button);
+      return;
     }
-    eventList.appendChild(fragment);
+
+    eventCarousel.classList.add("is-carousel");
+    eventNav.hidden = false;
+    eventDots.hidden = false;
+
+    const cardFragment = document.createDocumentFragment();
+    const dotFragment = document.createDocumentFragment();
+
+    events.forEach((item, index) => {
+      const button = createEventCard(item);
+      button.addEventListener("click", () => {
+        if (index === activeEventIndex) {
+          openModal(item, button);
+        } else if (button.dataset.pos === "prev" || button.dataset.pos === "next") {
+          setActiveEvent(index);
+        }
+      });
+      eventCards.push(button);
+      cardFragment.appendChild(button);
+
+      const dot = el("button", "event-carousel__dot");
+      dot.type = "button";
+      dot.setAttribute("role", "tab");
+      dot.setAttribute("aria-label", `查看第 ${index + 1} 个活动：${item.name || ""}`);
+      dot.addEventListener("click", () => setActiveEvent(index));
+      eventDotButtons.push(dot);
+      dotFragment.appendChild(dot);
+    });
+
+    eventList.appendChild(cardFragment);
+    eventDots.appendChild(dotFragment);
+    syncEventCarousel();
+  }
+
+  function bindEventCarousel() {
+    eventPrev.addEventListener("click", () => stepEvent(-1));
+    eventNext.addEventListener("click", () => stepEvent(1));
+
+    let gesture = null;
+    let suppressClickUntil = 0;
+
+    function finishGesture(endX, endY) {
+      const dx = endX - gesture.x;
+      const dy = endY - gesture.y;
+      gesture = null;
+      if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy)) {
+        suppressClickUntil = Date.now() + 300;
+        stepEvent(dx < 0 ? 1 : -1);
+      }
+    }
+
+    eventList.addEventListener(
+      "touchstart",
+      (event) => {
+        if (events.length < 2 || event.touches.length !== 1) {
+          gesture = null;
+          return;
+        }
+        const touch = event.touches[0];
+        gesture = { x: touch.clientX, y: touch.clientY, source: "touch" };
+      },
+      { passive: true }
+    );
+
+    eventList.addEventListener(
+      "touchend",
+      (event) => {
+        if (!gesture || gesture.source !== "touch" || event.changedTouches.length === 0) return;
+        const touch = event.changedTouches[0];
+        finishGesture(touch.clientX, touch.clientY);
+      },
+      { passive: true }
+    );
+
+    eventList.addEventListener(
+      "touchcancel",
+      () => {
+        if (gesture && gesture.source === "touch") gesture = null;
+      },
+      { passive: true }
+    );
+
+    eventList.addEventListener("mousedown", (event) => {
+      if (events.length < 2 || event.button !== 0 || Date.now() < suppressClickUntil) return;
+      if (gesture && gesture.source === "touch") return;
+      gesture = { x: event.clientX, y: event.clientY, source: "mouse" };
+    });
+
+    window.addEventListener("mouseup", (event) => {
+      if (!gesture || gesture.source !== "mouse") return;
+      finishGesture(event.clientX, event.clientY);
+    });
+
+    eventList.addEventListener(
+      "click",
+      (event) => {
+        if (Date.now() < suppressClickUntil) {
+          suppressClickUntil = 0;
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      },
+      true
+    );
   }
 
   function renderSites() {
@@ -317,6 +503,23 @@
         return;
       }
 
+      if (
+        events.length >= 2 &&
+        (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+        eventsSection.contains(document.activeElement)
+      ) {
+        event.preventDefault();
+        const focusedCard = eventList.contains(document.activeElement);
+        const focusedDot = eventDots.contains(document.activeElement);
+        stepEvent(event.key === "ArrowRight" ? 1 : -1);
+        if (focusedCard) {
+          eventCards[activeEventIndex].focus({ preventScroll: true });
+        } else if (focusedDot) {
+          eventDotButtons[activeEventIndex].focus({ preventScroll: true });
+        }
+        return;
+      }
+
       if (event.key >= "1" && event.key <= "9") {
         const index = Number(event.key) - 1;
         if (index < sites.length) {
@@ -329,6 +532,7 @@
 
   initTheme();
   renderEvents();
+  bindEventCarousel();
   renderSites();
   bindModalEvents();
 })();
