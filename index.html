@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" type="image/svg+xml" href="assets/logo/peilige-logo-light.svg">
+  <title>Peilige 培黎阁 — 北京培黎职业学院校园系列网站</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="orbit-bg" aria-hidden="true">
+    <svg viewBox="0 0 1000 620" fill="none">
+      <ellipse cx="500" cy="310" rx="460" ry="185" transform="rotate(-11 500 310)" stroke="currentColor" stroke-width="2"/>
+      <ellipse cx="500" cy="310" rx="330" ry="120" transform="rotate(8 500 310)" stroke="currentColor" stroke-width="1.5" stroke-dasharray="6 10"/>
+    </svg>
+  </div>
+
+  <div class="shell">
+    <header class="topbar">
+      <div class="school-badge">
+        <img src="assets/logo/bjpl-logo.png" alt="北京培黎职业学院校徽">
+        <span>北京培黎职业学院</span>
+      </div>
+      <button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换深浅色模式" title="切换深浅色模式">
+        <svg class="theme-toggle__icon theme-toggle__icon--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+        </svg>
+        <svg class="theme-toggle__icon theme-toggle__icon--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+        </svg>
+      </button>
+    </header>
+
+    <main class="deck">
+      <section class="deck__head">
+        <img class="brand-logo brand-logo--light" src="assets/logo/peilige-logo-light.svg" alt="Peilige 培黎阁">
+        <img class="brand-logo brand-logo--dark" src="assets/logo/peilige-logo-dark.svg" alt="Peilige 培黎阁">
+        <div class="deck__intro">
+          <h1 class="deck__title">培黎阁</h1>
+          <p class="deck__sub">了解培黎，从这里开始<span class="deck__desktop-hint"> · 点击卡片展开简介，或按 1–9 快速预览</span></p>
+        </div>
+      </section>
+
+      <section id="events-section" class="deck-section deck-section--events" aria-labelledby="events-heading" hidden>
+        <div class="deck-section__head">
+          <h2 id="events-heading" class="deck-section__title">重要活动</h2>
+        </div>
+        <div id="event-list" class="event-list"></div>
+      </section>
+
+      <section class="deck-section deck-section--sites" aria-labelledby="sites-heading">
+        <div class="deck-section__head">
+          <h2 id="sites-heading" class="deck-section__title">校园站群</h2>
+        </div>
+        <div id="site-grid" class="deck__grid"></div>
+      </section>
+    </main>
+
+    <footer class="page-footer">
+      <span>Peilige · 北京培黎职业学院校园系列网站</span>
+    </footer>
+  </div>
+
+  <div id="focus-modal" class="focus-modal" hidden>
+    <div id="focus-backdrop" class="focus-modal__backdrop"></div>
+    <div id="focus-card" class="focus-modal__card" role="dialog" aria-modal="true" aria-labelledby="focus-name">
+      <div class="focus-modal__banner">
+        <div class="focus-modal__id">
+          <div id="focus-icon" class="focus-modal__icon" aria-hidden="true"></div>
+          <div class="focus-modal__heading">
+            <h2 id="focus-name" class="focus-modal__name"></h2>
+            <p id="focus-role" class="focus-modal__role"></p>
+          </div>
+        </div>
+        <button id="focus-close" class="focus-modal__close" type="button" aria-label="关闭">&times;</button>
+      </div>
+
+      <div class="focus-modal__content">
+        <p id="focus-meta" class="focus-modal__meta" hidden></p>
+        <p id="focus-desc" class="focus-modal__desc"></p>
+        <ul id="focus-list" class="focus-modal__list"></ul>
+        <div class="focus-modal__foot">
+          <a id="focus-cta" class="focus-modal__cta" target="_blank" rel="noopener noreferrer">
+            <span id="focus-cta-text">访问网站</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+          <span id="focus-host" class="focus-modal__host"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/sites.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>

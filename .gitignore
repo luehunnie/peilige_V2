@@ -1,0 +1,6 @@
+.artifacts/
+.DS_Store
+*.tmp
+*.swp
+*.swo
+*~
