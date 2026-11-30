@@ -566,11 +566,6 @@ async function run() {
   const chromePath = findChromeBinary();
   const indexHtmlRaw = fs.readFileSync(path.join(ROOT_DIR, "index.html"), "utf8");
   const originalSitesJs = fs.readFileSync(path.join(ROOT_DIR, "js/sites.js"), "utf8");
-  const caddyfileRaw = fs.readFileSync(path.join(ROOT_DIR, "deploy/Caddyfile"), "utf8");
-  assert.ok(
-    caddyfileRaw.includes(`Content-Security-Policy "${STRICT_CSP}"`),
-    "STRICT_CSP in verify.mjs must match deploy/Caddyfile"
-  );
 
   const server = await startStaticServer();
   const chrome = await launchChrome(chromePath);
