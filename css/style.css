@@ -639,9 +639,11 @@ body.modal-open {
   color: var(--accent);
 }
 
-.event-card__icon svg {
-  width: 21px;
-  height: 21px;
+.event-card__icon img,
+.app-card__icon img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
   display: block;
 }
 
@@ -1005,12 +1007,6 @@ body.modal-open {
   flex-shrink: 0;
 }
 
-.app-card__icon svg {
-  width: 21px;
-  height: 21px;
-  display: block;
-}
-
 .app-card__kind {
   font-size: 11px;
   font-weight: 700;
@@ -1130,9 +1126,10 @@ body.modal-open {
   box-shadow: 0 4px 12px -6px rgba(0, 0, 0, 0.24);
 }
 
-.focus-modal__icon svg {
-  width: 24px;
-  height: 24px;
+.focus-modal__icon img {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
   display: block;
 }
 
@@ -1390,11 +1387,6 @@ body.modal-open {
     width: 42px;
     height: 42px;
     border-radius: 13px;
-  }
-
-  .app-card__icon svg {
-    width: 22px;
-    height: 22px;
   }
 
   .app-card__kind {

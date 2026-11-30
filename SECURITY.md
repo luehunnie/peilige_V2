@@ -2,7 +2,7 @@
 
 ## Application Scope
 
-Peilige 是纯静态导航门户：HTML + CSS + Vanilla JS，由 Caddy 提供静态服务。
+Peilige 是纯静态导航门户：HTML + CSS + Vanilla JS，由 NGINX 容器提供静态服务，1Panel OpenResty 处理反向代理和 HTTPS。
 
 没有：用户登录、Cookie Session、用户数据库、Server API、文件上传、表单提交、管理后台、SSR、npm runtime、第三方 JS SDK。
 
@@ -10,16 +10,15 @@ Peilige 是纯静态导航门户：HTML + CSS + Vanilla JS，由 Caddy 提供静
 
 ## Application Security（本仓库已提供）
 
-- **CSP**：`default-src 'none'` 起步的最小策略（见 `deploy/Caddyfile`），无 `unsafe-eval` / `unsafe-inline`
+- **CSP**：`default-src 'none'` 起步的最小策略（见 `deploy/nginx.conf`），无 `unsafe-eval` / `unsafe-inline`
 - **安全响应头**：`X-Content-Type-Options: nosniff`、`Referrer-Policy: strict-origin-when-cross-origin`、`X-Frame-Options: DENY`、`Permissions-Policy`（camera/microphone/geolocation/payment/usb 全部关闭）
 - **点击劫持防护**：`X-Frame-Options: DENY` + CSP `frame-ancestors 'none'` 双重生效
 - **浏览器权限限制**：站点不使用任何敏感浏览器能力，全部显式拒绝
 - **外链 scheme 校验**：`js/main.js` 只放行 `https:` 链接，`javascript:` / `data:` / `file:` 等即使被错误写入 `js/sites.js` 也不会成为可点击 URL
 - **新窗口链接**：全部 `target="_blank"` + `rel="noopener noreferrer"`
-- **Docker 最小权限**：容器以专用非 root 用户（uid 10001）运行，内部端口 8080（无特权端口需求），compose 层 `cap_drop: ALL` + `no-new-privileges` + 只读根文件系统（`/config`、`/data` 为 tmpfs）
-- **镜像内容隔离**：Dockerfile 仅 COPY 运行时文件（index.html / css / js / assets），`.dockerignore` 排除 `.git`、`docs/`、`.playwright-cli`、`deploy/.env`；生产镜像不含 secrets
-- **CI 安全回归**：GitHub Actions 在 Docker smoke 中断言安全响应头、Server 头隐藏、`/healthz` no-store、非 root 运行；workflow 权限 `contents: read`
-- **依赖更新**：Dependabot 仅跟踪 Docker base image 与 GitHub Actions（weekly，每生态 open PR 上限 2）
+- **Docker 运行权限**：容器使用镜像的非 root 用户，内部端口为 8080。Compose 删除 Linux capabilities，禁止权限提升，并使用只读根文件系统和 `/tmp` tmpfs。
+- **镜像内容**：Dockerfile 只复制 NGINX 配置、`index.html`、`css/`、`js/` 和 `assets/`。
+- **CI 权限**：GitHub Actions 使用 `contents: read`。
 
 ## Infrastructure Responsibilities（部署负责人）
 

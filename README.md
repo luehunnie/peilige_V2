@@ -57,19 +57,19 @@ python3 -m http.server 8000
 
 学校 Logo 位于 `assets/logo/bjpl-logo.png`，是本项目的本地资产（不热链学校官网）。
 
-## 生产部署（Docker Compose）
+## 生产部署（Docker Compose 和 1Panel）
 
 在仓库根目录运行：
 
 ```bash
-# 构建并后台启动，默认使用 8080 端口
+# 构建并启动静态站
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
-- 页面：<http://localhost:8080>
-- 健康检查：<http://localhost:8080/healthz>
+默认监听 <http://127.0.0.1:18081>，健康检查位于 <http://127.0.0.1:18081/healthz>。
+将 1Panel 中 `ge.peiligo.com` 的反向代理目标设为 `http://127.0.0.1:18081`，由现有 OpenResty 处理域名和 HTTPS。
 
-停止：
+停止静态站：
 
 ```bash
 docker compose -f deploy/docker-compose.yml down
@@ -77,31 +77,15 @@ docker compose -f deploy/docker-compose.yml down
 
 ### 修改端口
 
-默认主机端口为 `8080`，可通过 `PEILIGE_PORT` 覆盖。
-
-临时覆盖（单次启动）：
+如需使用其他回环端口，通过 `PEILIGE_PORT` 设置，并同步修改 1Panel 反向代理目标。
 
 ```bash
-PEILIGE_PORT=18080 docker compose -f deploy/docker-compose.yml up -d --build
+PEILIGE_PORT=18082 docker compose -f deploy/docker-compose.yml up -d --build
 ```
-
-或使用配置文件：复制 `deploy/.env.example` 为 `deploy/.env`，修改其中的 `PEILIGE_PORT=...`，之后正常执行上面的启动命令即可。
 
 ## 安全
 
 见 [SECURITY.md](SECURITY.md)。应用侧已完成基础公网安全加固（CSP、安全响应头、外链 scheme 校验、Docker 非 root 最小权限）；真实 HTTPS / TLS / 域名 / 防火墙由部署负责人配置。
-
-## 部署状态
-
-| 项目 | 状态 |
-| --- | --- |
-| 应用开发 | ✅ 完成 |
-| Docker / Caddy 部署封装 | ✅ 完成 |
-| 本地容器构建与运行验证 | ✅ 完成 |
-| 测试生产环境部署 | ⏳ 待部署负责人执行 |
-| 正式生产环境部署 | ⏳ 待部署负责人执行 |
-
-应用级 Docker/Caddy 部署封装已完成，并已通过本地构建和运行验证。测试生产环境与正式生产环境的基础设施架设及实际部署，由后续部署负责人完成，目前不属于本仓库开发完成状态。
 
 ## 工程结构
 
@@ -112,7 +96,7 @@ peilige/
 ├── css/                # 样式
 ├── js/                 # sites.js（网站数据）、main.js（页面逻辑）
 ├── docs/product/       # 产品需求文档（PRD）
-├── deploy/             # Dockerfile、docker-compose.yml、Caddyfile、.env.example
+├── deploy/             # Dockerfile、docker-compose.yml、nginx.conf
 └── .github/workflows/  # CI
 ```
 
@@ -122,7 +106,7 @@ peilige/
 
 - Vanilla HTML/CSS/JS，无 npm 必需依赖，无 SPA 框架
 - 页面数据全部来自 `js/sites.js` 单一配置源
-- 生产使用 Caddy 提供静态服务（gzip / zstd 压缩、静态资源缓存）
+- 应用容器使用 NGINX 提供静态文件和 gzip 压缩
 - `/healthz` 返回 200，用于健康检查
 
 ## CI
@@ -132,7 +116,3 @@ peilige/
 - 关键文件齐全
 - JS 语法（`node --check`）
 - 静态页面可通过 HTTP 正常访问（含 Logo）
-- Docker 镜像可以构建
-- 容器内 `/`、`/healthz`、Logo 均返回 200
-- 容器以非 root 运行，安全响应头（CSP 等）在位、`Server` 头隐藏、`/healthz` 不缓存
-- `docker compose` 配置有效

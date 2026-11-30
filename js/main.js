@@ -2,30 +2,8 @@
   "use strict";
 
   const THEME_KEY = "peilige-theme";
-  const SVG_NS = "http://www.w3.org/2000/svg";
   const LOGO_ANIM_DURATION_MS = 4300;
   const CAROUSEL_AUTOPLAY_MS = 5000;
-
-  const ICON_SHAPES = {
-    search: [
-      ["circle", { cx: "11", cy: "11", r: "7" }],
-      ["path", { d: "M21 21l-4.35-4.35" }],
-    ],
-    courses: [
-      ["rect", { x: "3", y: "4", width: "18", height: "18", rx: "2" }],
-      ["path", { d: "M16 2v4M8 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01" }],
-    ],
-    laundry: [
-      ["rect", { x: "4", y: "2", width: "16", height: "20", rx: "2" }],
-      ["path", { d: "M4 7h16M8 4.5h.01M11 4.5h.01" }],
-      ["circle", { cx: "12", cy: "14", r: "4.5" }],
-      ["path", { d: "M9.5 14c1.2-1 2.8 1 5 0" }],
-    ],
-    event: [
-      ["path", { d: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" }],
-      ["path", { d: "M19 3v3M17.5 4.5h3M5 17v2.5M3.75 18.25h2.5" }],
-    ],
-  };
 
   const sites = Array.isArray(window.PEILIGE_SITES) ? window.PEILIGE_SITES : [];
   const events = Array.isArray(window.PEILIGE_EVENTS) ? window.PEILIGE_EVENTS : [];
@@ -71,24 +49,11 @@
     return node;
   }
 
-  function createIcon(name) {
-    const shapes = Object.hasOwn(ICON_SHAPES, name) ? ICON_SHAPES[name] : ICON_SHAPES.search;
-    const svg = document.createElementNS(SVG_NS, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "2");
-    svg.setAttribute("stroke-linecap", "round");
-    svg.setAttribute("stroke-linejoin", "round");
-    svg.setAttribute("aria-hidden", "true");
-    for (const [tag, attrs] of shapes) {
-      const shape = document.createElementNS(SVG_NS, tag);
-      for (const [key, value] of Object.entries(attrs)) {
-        shape.setAttribute(key, value);
-      }
-      svg.appendChild(shape);
-    }
-    return svg;
+  function createIcon(src) {
+    const icon = document.createElement("img");
+    icon.src = src;
+    icon.alt = "";
+    return icon;
   }
 
   function safeUrl(raw) {

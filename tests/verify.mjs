@@ -12,7 +12,7 @@ const ARTIFACTS_DIR = path.join(ROOT_DIR, ".artifacts");
 const STRICT_CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; media-src 'none'; worker-src 'none'";
 
-const FORBIDDEN_CONTENT_RE = /Peiligo|Peilike|Peilixi|开造|星火科技社|peiligo\.com|github\.io/i;
+const PLACEHOLDER_RE = /example\.invalid|占位/;
 const CSP_ERROR_RE = /content security policy|\bcsp\b/i;
 
 const MIME_TYPES = {
@@ -566,6 +566,15 @@ async function run() {
   const chromePath = findChromeBinary();
   const indexHtmlRaw = fs.readFileSync(path.join(ROOT_DIR, "index.html"), "utf8");
   const originalSitesJs = fs.readFileSync(path.join(ROOT_DIR, "js/sites.js"), "utf8");
+  const carouselSitesJs = `${originalSitesJs}
+const event = window.PEILIGE_EVENTS[0];
+window.PEILIGE_EVENTS = ["测试头条一", "测试头条二", "测试头条三"].map((name, index) => ({
+  ...event,
+  id: "headline-" + (index + 1),
+  name,
+  meta: "测试时间 · 测试地点"
+}));
+`;
 
   const server = await startStaticServer();
   const chrome = await launchChrome(chromePath);
@@ -600,7 +609,7 @@ async function run() {
     await cdp.setViewport(1280, 900, false, 1);
     await cdp.setColorScheme("light");
 
-    await check("1. 首屏加载、文案清理项与全量占位符校验", async () => {
+    await check("1. 首屏加载、站群与活动数据、官方图标", async () => {
       await cdp.navigate(server.url);
 
       const state = await cdp.eval(`(() => {
@@ -620,9 +629,14 @@ async function run() {
           dotsHidden: eventDots.hidden,
           eventCardCount: document.querySelectorAll('#event-list .event-card').length,
           dotCount: document.querySelectorAll('#event-dots .event-carousel__dot').length,
-          siteCardCount: document.querySelectorAll('#site-grid .app-card').length,
-          siteUrls: (window.PEILIGE_SITES || []).map((item) => item.url),
-          eventUrls: (window.PEILIGE_EVENTS || []).map((item) => item.url),
+          siteNames: [...document.querySelectorAll('.app-card__name')].map((item) => item.textContent),
+          eventNames: [...document.querySelectorAll('.event-card__name')].map((item) => item.textContent),
+          siteUrls: window.PEILIGE_SITES.map((item) => item.url),
+          eventUrls: window.PEILIGE_EVENTS.map((item) => item.url),
+          icons: [...document.querySelectorAll('.event-card__icon img, .app-card__icon img')].map((icon) => ({
+            src: icon.getAttribute('src'),
+            loaded: icon.complete && icon.naturalWidth > 0,
+          })),
           bodyText: document.body.innerText,
         };
       })()`);
@@ -636,30 +650,37 @@ async function run() {
 
       assert.equal(state.eventsHidden, false);
       assert.notEqual(state.eventsDisplay, "none");
-      assert.equal(state.isCarousel, true);
-      assert.equal(state.dotsHidden, false);
-      assert.equal(state.eventCardCount, 3);
-      assert.equal(state.dotCount, 3);
-      assert.equal(state.siteCardCount, 3);
+      assert.equal(state.isCarousel, false);
+      assert.equal(state.dotsHidden, true);
+      assert.equal(state.eventCardCount, 1);
+      assert.equal(state.dotCount, 0);
+      assert.deepEqual(state.siteNames, ["Peiligo", "Peilike", "Peilixi"]);
+      assert.deepEqual(state.eventNames, ["开造"]);
+      assert.deepEqual(state.siteUrls, [
+        "https://go.peiligo.com",
+        "https://ke.peiligo.com",
+        "https://luehunnie.github.io/peili_wash_machine/",
+      ]);
+      const eventUrl = "https://go.peiligo.com/events/peili-spark-tech/kaizao-ai-jam-20261121/";
+      assert.deepEqual(state.eventUrls, [eventUrl]);
+      assert.deepEqual(state.icons, [
+        { src: "assets/sites/peiligo.svg", loaded: true },
+        { src: "assets/sites/peiligo.svg", loaded: true },
+        { src: "assets/sites/peilike.png", loaded: true },
+        { src: "assets/sites/peilixi.svg", loaded: true },
+      ]);
 
       for (const [label, text] of [
         ["index.html", indexHtmlRaw],
         ["js/sites.js", originalSitesJs],
         ["document.body.innerText", state.bodyText],
       ]) {
-        const match = text.match(FORBIDDEN_CONTENT_RE);
-        assert.equal(
-          match,
-          null,
-          `${label} contains forbidden production content or real domain: ${match?.[0]}`
-        );
+        assert.doesNotMatch(text, PLACEHOLDER_RE, `${label} contains placeholder content`);
       }
 
-      assert.equal(state.siteUrls.length, 3);
-      assert.equal(state.eventUrls.length, 3);
-      for (const url of [...state.siteUrls, ...state.eventUrls]) {
-        assert.equal(url, "https://example.invalid", `expected placeholder URL, got ${url}`);
-      }
+      await cdp.eval(`document.querySelector('.event-card').click()`);
+      assert.equal(await cdp.eval(`document.getElementById('focus-cta').href`), eventUrl);
+      assert.match(await cdp.eval(`document.getElementById('focus-meta').textContent`), /已结束/);
     });
 
     await check("2. 头条数量自适应（0 条 / 1 条 / 2 条）", async () => {
@@ -702,7 +723,7 @@ async function run() {
 
         // 2 条头条
         server.setSitesJsOverride(
-          `${originalSitesJs}\nwindow.PEILIGE_EVENTS = window.PEILIGE_EVENTS.slice(0, 2);\n`
+          `${carouselSitesJs}\nwindow.PEILIGE_EVENTS = window.PEILIGE_EVENTS.slice(0, 2);\n`
         );
         await cdp.navigate(server.url);
         const twoInitial = await readCarouselState(cdp);
@@ -839,6 +860,7 @@ async function run() {
     });
 
     await check("5. 「今日头条」侧向预览轮播交互、5 秒自动轮播与同步进度条", async () => {
+      server.setSitesJsOverride(carouselSitesJs);
       await cdp.send("Input.dispatchMouseEvent", {
         type: "mouseMoved",
         x: 10,
@@ -949,10 +971,10 @@ async function run() {
       await cdp.eval(`document.querySelector('#event-list .event-card[data-pos="active"]').click()`);
       const modalOpened = await readCarouselState(cdp);
       assert.equal(modalOpened.modalHidden, false);
-      assert.equal(modalOpened.modalName, "示例头条二");
+      assert.equal(modalOpened.modalName, "测试头条二");
       assert.equal(modalOpened.modalMetaHidden, false);
       assert.notEqual(modalOpened.modalMetaDisplay, "none");
-      assert.ok(modalOpened.modalMetaText.includes("时间占位"), "headline modal must display meta");
+      assert.equal(modalOpened.modalMetaText, "测试时间 · 测试地点");
       assert.equal(modalOpened.isPaused, true, "open modal must pause autoplay");
       assert.equal(modalOpened.dots[1].progressPlayState, "paused");
       await cdp.pressKey("Escape", "Escape", 27);
@@ -1013,6 +1035,7 @@ async function run() {
       assert.equal(afterAuto.dots[1].active, true);
       assert.equal(afterAuto.dots[1].progressing, true);
       assert.equal(afterAuto.dots[1].progressPlayState, "running");
+      server.setSitesJsOverride(null);
     });
 
     await check("6. 常驻站群双列布局（390px 手机端）、移除 1–9 快捷键与弹窗焦点/安全边界", async () => {
@@ -1044,7 +1067,7 @@ async function run() {
 
         assert.equal(layout.cards.length, 3);
         const [card0, card1, card2] = layout.cards;
-        assert.equal(card2.id, "site-3");
+        assert.equal(card2.id, "peilixi");
         assert.ok(
           Math.abs(card1.width - card0.width) <= 2,
           `card0/card1 widths should match: ${card0.width} vs ${card1.width}`
@@ -1055,15 +1078,15 @@ async function run() {
         );
         assert.ok(
           card2.width < layout.gridWidth * 0.6,
-          `site-3 width (${card2.width}) must not span full container (${layout.gridWidth})`
+          `Peilixi width (${card2.width}) must not span full container (${layout.gridWidth})`
         );
         assert.ok(
           card2.top > card0.bottom - 1,
-          `site-3 (top=${card2.top}) must be on row 2 below row 1 (bottom=${card0.bottom})`
+          `Peilixi (top=${card2.top}) must be on row 2 below row 1 (bottom=${card0.bottom})`
         );
         assert.ok(
           Math.abs(card2.left - card0.left) <= 2,
-          `site-3 (left=${card2.left}) must align to row 2 left column (card0.left=${card0.left})`
+          `Peilixi (left=${card2.left}) must align to row 2 left column (card0.left=${card0.left})`
         );
 
         // 切回 1280×900 桌面端：按数字键 1、2、3 均不会打开弹窗
@@ -1080,8 +1103,8 @@ async function run() {
           assert.equal(modalHidden, true, `pressing key "${key}" must not open #focus-modal`);
         }
 
-        // 点击站点卡片打开弹窗，验证 meta 隐藏、host 为 example.invalid、Escape 关闭并归还焦点
-        await cdp.eval(`document.querySelector('#site-grid .app-card[data-id="site-1"]').click()`);
+        // 打开 Peiligo 详情并检查关闭后焦点回到站点卡片。
+        await cdp.eval(`document.querySelector('#site-grid .app-card[data-id="peiligo"]').click()`);
         const siteModal = await cdp.eval(`(() => {
           const modal = document.getElementById('focus-modal');
           const meta = document.getElementById('focus-meta');
@@ -1105,11 +1128,11 @@ async function run() {
         assert.notEqual(siteModal.modalDisplay, "none");
         assert.equal(siteModal.bodyModalOpen, true);
         assert.equal(siteModal.theme, "search");
-        assert.equal(siteModal.name, "示例站点一");
+        assert.equal(siteModal.name, "Peiligo");
         assert.equal(siteModal.metaHidden, true);
         assert.equal(siteModal.metaDisplay, "none");
-        assert.equal(siteModal.ctaHref, "https://example.invalid/");
-        assert.equal(siteModal.host, "example.invalid");
+        assert.equal(siteModal.ctaHref, "https://go.peiligo.com/");
+        assert.equal(siteModal.host, "go.peiligo.com");
         assert.equal(siteModal.featuresCount, 3);
         assert.equal(siteModal.activeId, "focus-close");
 
@@ -1121,7 +1144,7 @@ async function run() {
         })`);
         assert.equal(afterClose.modalHidden, true);
         assert.equal(afterClose.bodyModalOpen, false);
-        assert.equal(afterClose.activeDataId, "site-1");
+        assert.equal(afterClose.activeDataId, "peiligo");
 
         // 注入非法协议站点，验证拦截
         server.setSitesJsOverride(`${originalSitesJs}
@@ -1136,7 +1159,7 @@ window.PEILIGE_SITES.push(
     features: ["禁止非 https 协议"],
     url: "javascript:alert(1)",
     theme: "search",
-    icon: "search"
+    icon: "assets/sites/peiligo.svg"
   },
   {
     id: "unsafe-http",
@@ -1148,7 +1171,7 @@ window.PEILIGE_SITES.push(
     features: ["仅放行 https 协议"],
     url: "http://example.com/test",
     theme: "courses",
-    icon: "courses"
+    icon: "assets/sites/peilike.png"
   }
 );
 `);

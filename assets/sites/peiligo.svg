@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240" role="img" aria-label="培黎智寻 Peiligo 标志">
+  <title>Peiligo 培黎智寻</title>
+  <defs>
+    <linearGradient id="peiligo-lens-light" x1="50" y1="168" x2="170" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1A4B8C"/>
+      <stop offset="1" stop-color="#2874C8"/>
+    </linearGradient>
+    <linearGradient id="peiligo-orbit-light" x1="20" y1="168" x2="218" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0E85B2"/>
+      <stop offset="0.52" stop-color="#0B97A6"/>
+      <stop offset="1" stop-color="#0EA596"/>
+    </linearGradient>
+    <linearGradient id="peiligo-spark-light" x1="74" y1="134" x2="138" y2="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#EB6B24"/>
+      <stop offset="1" stop-color="#FFA630"/>
+    </linearGradient>
+    <linearGradient id="peiligo-spark-mini-light" x1="174" y1="61" x2="200" y2="35" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#EB6B24"/>
+      <stop offset="1" stop-color="#FFA630"/>
+    </linearGradient>
+    <clipPath id="peiligo-front-zone-light">
+      <path d="M 0 144 L 84 144 L 130 112 L 240 40 L 240 240 L 0 240 Z"/>
+    </clipPath>
+    <mask id="peiligo-lens-mask-light" maskUnits="userSpaceOnUse" x="0" y="0" width="240" height="240">
+      <rect width="240" height="240" fill="white"/>
+      <g clip-path="url(#peiligo-front-zone-light)">
+        <path d="M 61.00 112.92 C 57.11 116.15 42.33 126.01 37.67 132.29 C 33.02 138.57 31.86 145.65 33.06 150.61 C 34.26 155.57 37.13 159.61 44.87 162.08 C 52.61 164.54 68.59 165.84 79.49 165.41 C 90.40 164.99 100.25 162.52 110.33 159.52 C 120.41 156.53 130.48 152.59 139.98 147.46 C 149.47 142.33 159.07 135.82 167.30 128.76 C 175.53 121.69 185.67 109.02 189.34 105.07 Q 191.17 103.44 188.10 102.54 L 182.89 100.67 Q 178.63 99.38 183.81 96.74 L 209.60 87.97 Q 214.67 86.00 214.26 91.42 L 213.38 118.65 Q 212.37 124.37 209.89 120.67 L 206.59 116.23 Q 204.83 113.56 203.80 115.79 C 199.66 120.18 188.13 134.21 178.94 142.15 C 169.75 150.10 159.26 157.62 148.67 163.46 C 138.08 169.31 126.77 174.02 115.40 177.21 C 104.04 180.39 93.32 182.88 80.51 182.59 C 67.69 182.29 48.42 180.45 38.53 175.45 C 28.65 170.46 22.65 160.79 21.19 152.64 C 19.74 144.49 23.83 134.48 29.79 126.55 C 35.76 118.62 52.46 108.66 57.00 105.08 Q 62.74 107.09 61.00 112.92 Z" fill="black" stroke="black" stroke-width="11" stroke-linejoin="round"/>
+      </g>
+    </mask>
+    <mask id="peiligo-orbit-mask-light" maskUnits="userSpaceOnUse" x="0" y="0" width="240" height="240">
+      <rect width="240" height="240" fill="white"/>
+      <path d="M 64.38 139.47 A 56.00 56.00 0 0 1 60.13 69.88" fill="none" stroke="black" stroke-width="30.0" stroke-linecap="round"/>
+    </mask>
+  </defs>
+  <g id="mark">
+    <g id="lens-group" mask="url(#peiligo-lens-mask-light)">
+      <line id="lens-handle" x1="145.60" y1="141.60" x2="192.27" y2="188.27" fill="none" stroke="url(#peiligo-lens-light)" stroke-width="21.5" stroke-linecap="round"/>
+      <circle id="lens-ring" cx="106.0" cy="102.0" r="56.0" fill="none" stroke="url(#peiligo-lens-light)" stroke-width="19.0"/>
+      <path id="lens-glint" d="M 70.76 89.17 A 37.5 37.5 0 0 1 90.75 67.74" fill="none" stroke="#2874C8" stroke-opacity="0.30" stroke-width="5.6" stroke-linecap="round"/>
+    </g>
+    <g id="orbit-group" mask="url(#peiligo-orbit-mask-light)">
+      <path id="orbit-arrow" fill="url(#peiligo-orbit-light)" d="M 61.00 112.92 C 57.11 116.15 42.33 126.01 37.67 132.29 C 33.02 138.57 31.86 145.65 33.06 150.61 C 34.26 155.57 37.13 159.61 44.87 162.08 C 52.61 164.54 68.59 165.84 79.49 165.41 C 90.40 164.99 100.25 162.52 110.33 159.52 C 120.41 156.53 130.48 152.59 139.98 147.46 C 149.47 142.33 159.07 135.82 167.30 128.76 C 175.53 121.69 185.67 109.02 189.34 105.07 Q 191.17 103.44 188.10 102.54 L 182.89 100.67 Q 178.63 99.38 183.81 96.74 L 209.60 87.97 Q 214.67 86.00 214.26 91.42 L 213.38 118.65 Q 212.37 124.37 209.89 120.67 L 206.59 116.23 Q 204.83 113.56 203.80 115.79 C 199.66 120.18 188.13 134.21 178.94 142.15 C 169.75 150.10 159.26 157.62 148.67 163.46 C 138.08 169.31 126.77 174.02 115.40 177.21 C 104.04 180.39 93.32 182.88 80.51 182.59 C 67.69 182.29 48.42 180.45 38.53 175.45 C 28.65 170.46 22.65 160.79 21.19 152.64 C 19.74 144.49 23.83 134.48 29.79 126.55 C 35.76 118.62 52.46 108.66 57.00 105.08 Q 62.74 107.09 61.00 112.92 Z"/>
+    </g>
+    <g id="spark-group">
+      <path id="spark-core" fill="url(#peiligo-spark-light)" d="M 104.20 73.42 Q 106.00 69.19 107.80 73.42 C 114.00 94.00 114.00 94.00 134.58 100.20 Q 138.81 102.00 134.58 103.80 C 114.00 110.00 114.00 110.00 107.80 130.58 Q 106.00 134.81 104.20 130.58 C 98.00 110.00 98.00 110.00 77.42 103.80 Q 73.19 102.00 77.42 100.20 C 98.00 94.00 98.00 94.00 104.20 73.42 Z"/>
+      <path id="spark-mini" fill="url(#peiligo-spark-mini-light)" d="M 186.10 36.71 Q 187.00 34.59 187.90 36.71 C 190.38 44.62 190.38 44.62 198.29 47.10 Q 200.41 48.00 198.29 48.90 C 190.38 51.38 190.38 51.38 187.90 59.29 Q 187.00 61.41 186.10 59.29 C 183.62 51.38 183.62 51.38 175.71 48.90 Q 173.59 48.00 175.71 47.10 C 183.62 44.62 183.62 44.62 186.10 36.71 Z"/>
+    </g>
+  </g>
+</svg>
