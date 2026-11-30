@@ -3,7 +3,8 @@
 
   const THEME_KEY = "peilige-theme";
   const SVG_NS = "http://www.w3.org/2000/svg";
-  const LOGO_ANIM_DURATION_MS = 4900;
+  const LOGO_ANIM_DURATION_MS = 4300;
+  const CAROUSEL_AUTOPLAY_MS = 5000;
 
   const ICON_SHAPES = {
     search: [
@@ -34,10 +35,6 @@
   const eventsSection = document.getElementById("events-section");
   const eventCarousel = document.getElementById("event-carousel");
   const eventList = document.getElementById("event-list");
-  const eventNav = document.getElementById("event-nav");
-  const eventCounter = document.getElementById("event-counter");
-  const eventPrev = document.getElementById("event-prev");
-  const eventNext = document.getElementById("event-next");
   const eventDots = document.getElementById("event-dots");
   const siteGrid = document.getElementById("site-grid");
 
@@ -61,6 +58,11 @@
   let activeEventIndex = 0;
   let lastTrigger = null;
   let logoAnimTimer = null;
+  let autoplayTimer = null;
+  let autoplayRemainingMs = CAROUSEL_AUTOPLAY_MS;
+  let autoplayStartedAt = 0;
+  let isCarouselHovered = false;
+  let isCarouselDragging = false;
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -161,6 +163,72 @@
     return diff <= Math.floor(total / 2) ? "far-next" : "far-prev";
   }
 
+  function isAutoplayPaused() {
+    return (
+      events.length < 2 ||
+      !focusModal.hidden ||
+      document.hidden ||
+      isCarouselHovered ||
+      isCarouselDragging
+    );
+  }
+
+  function stopAutoplayTimer() {
+    if (autoplayTimer !== null) {
+      clearTimeout(autoplayTimer);
+      autoplayTimer = null;
+    }
+  }
+
+  function syncAutoplayState() {
+    if (events.length < 2) {
+      stopAutoplayTimer();
+      eventsSection.classList.remove("is-paused");
+      return;
+    }
+    if (isAutoplayPaused()) {
+      if (autoplayTimer !== null) {
+        stopAutoplayTimer();
+        autoplayRemainingMs = Math.max(
+          50,
+          autoplayRemainingMs - (performance.now() - autoplayStartedAt)
+        );
+      }
+      eventsSection.classList.add("is-paused");
+    } else {
+      eventsSection.classList.remove("is-paused");
+      if (autoplayTimer === null) {
+        autoplayStartedAt = performance.now();
+        autoplayTimer = setTimeout(() => {
+          autoplayTimer = null;
+          stepEvent(1);
+        }, autoplayRemainingMs);
+      }
+    }
+  }
+
+  function resetAutoplay() {
+    stopAutoplayTimer();
+    autoplayRemainingMs = CAROUSEL_AUTOPLAY_MS;
+    autoplayStartedAt = 0;
+
+    eventDotButtons.forEach((dot) => {
+      dot.classList.remove("is-progressing");
+    });
+
+    if (events.length < 2) {
+      eventsSection.classList.remove("is-paused");
+      return;
+    }
+
+    const activeDot = eventDotButtons[activeEventIndex];
+    if (activeDot) {
+      void activeDot.offsetWidth;
+      activeDot.classList.add("is-progressing");
+    }
+    syncAutoplayState();
+  }
+
   function syncEventCarousel() {
     const total = events.length;
     eventCards.forEach((card, index) => {
@@ -181,13 +249,13 @@
       }
     });
 
-    eventCounter.textContent = `${activeEventIndex + 1} / ${total}`;
-
     eventDotButtons.forEach((dot, index) => {
       const isActive = index === activeEventIndex;
       dot.classList.toggle("is-active", isActive);
       dot.setAttribute("aria-selected", String(isActive));
     });
+
+    resetAutoplay();
   }
 
   function setActiveEvent(nextIndex) {
@@ -241,21 +309,21 @@
     activeEventIndex = 0;
 
     if (events.length === 0) {
+      stopAutoplayTimer();
+      eventsSection.classList.remove("is-paused");
       eventsSection.hidden = true;
-      eventNav.hidden = true;
       eventDots.hidden = true;
       eventCarousel.classList.remove("is-carousel");
-      eventCounter.textContent = "";
       return;
     }
 
     eventsSection.hidden = false;
 
     if (events.length === 1) {
-      eventNav.hidden = true;
+      stopAutoplayTimer();
+      eventsSection.classList.remove("is-paused");
       eventDots.hidden = true;
       eventCarousel.classList.remove("is-carousel");
-      eventCounter.textContent = "";
 
       const item = events[0];
       const button = createEventCard(item);
@@ -266,7 +334,6 @@
     }
 
     eventCarousel.classList.add("is-carousel");
-    eventNav.hidden = false;
     eventDots.hidden = false;
 
     const cardFragment = document.createDocumentFragment();
@@ -299,19 +366,31 @@
   }
 
   function bindEventCarousel() {
-    eventPrev.addEventListener("click", () => stepEvent(-1));
-    eventNext.addEventListener("click", () => stepEvent(1));
-
     let gesture = null;
     let suppressClickUntil = 0;
+
+    eventsSection.addEventListener("mouseenter", () => {
+      isCarouselHovered = true;
+      syncAutoplayState();
+    });
+
+    eventsSection.addEventListener("mouseleave", () => {
+      isCarouselHovered = false;
+      syncAutoplayState();
+    });
+
+    document.addEventListener("visibilitychange", syncAutoplayState);
 
     function finishGesture(endX, endY) {
       const dx = endX - gesture.x;
       const dy = endY - gesture.y;
       gesture = null;
+      isCarouselDragging = false;
       if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy)) {
         suppressClickUntil = Date.now() + 300;
         stepEvent(dx < 0 ? 1 : -1);
+      } else {
+        syncAutoplayState();
       }
     }
 
@@ -320,10 +399,14 @@
       (event) => {
         if (events.length < 2 || event.touches.length !== 1) {
           gesture = null;
+          isCarouselDragging = false;
+          syncAutoplayState();
           return;
         }
         const touch = event.touches[0];
         gesture = { x: touch.clientX, y: touch.clientY, source: "touch" };
+        isCarouselDragging = true;
+        syncAutoplayState();
       },
       { passive: true }
     );
@@ -341,7 +424,11 @@
     eventList.addEventListener(
       "touchcancel",
       () => {
-        if (gesture && gesture.source === "touch") gesture = null;
+        if (gesture && gesture.source === "touch") {
+          gesture = null;
+          isCarouselDragging = false;
+          syncAutoplayState();
+        }
       },
       { passive: true }
     );
@@ -350,6 +437,8 @@
       if (events.length < 2 || event.button !== 0 || Date.now() < suppressClickUntil) return;
       if (gesture && gesture.source === "touch") return;
       gesture = { x: event.clientX, y: event.clientY, source: "mouse" };
+      isCarouselDragging = true;
+      syncAutoplayState();
     });
 
     window.addEventListener("mouseup", (event) => {
@@ -456,6 +545,7 @@
 
     focusModal.hidden = false;
     document.body.classList.add("modal-open");
+    syncAutoplayState();
     focusClose.focus();
   }
 
@@ -463,6 +553,7 @@
     if (focusModal.hidden) return;
     focusModal.hidden = true;
     document.body.classList.remove("modal-open");
+    syncAutoplayState();
     if (lastTrigger && typeof lastTrigger.focus === "function") {
       lastTrigger.focus();
     }
