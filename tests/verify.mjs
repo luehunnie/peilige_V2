@@ -444,8 +444,9 @@ async function getThemeVisualState(cdp) {
       .filter((el) => getComputedStyle(el).display !== 'none')
       .map((el) => el.getAttribute('class'));
     const toggle = document.getElementById('theme-toggle');
-    const mascotOutline = document.getElementById('mascot-outline');
-    const bubbleBg = document.querySelector('#speech-bubble .logo-bubble-bg');
+    const pavilionStart = document.querySelector('#peilige-pavilion .logo-pavilion-start');
+    const sparkTrail = document.getElementById('spark-trail');
+    const sparkRay = document.getElementById('spark-ray');
     return {
       dataTheme: document.documentElement.getAttribute('data-theme'),
       storedTheme: localStorage.getItem('peilige-theme'),
@@ -453,8 +454,9 @@ async function getThemeVisualState(cdp) {
       title: toggle.getAttribute('title'),
       visibleIcons,
       logoCount: document.querySelectorAll('.brand-logo').length,
-      mascotOutlineFill: getComputedStyle(mascotOutline).fill,
-      bubbleBgFill: getComputedStyle(bubbleBg).fill,
+      pavilionStartStopColor: getComputedStyle(pavilionStart).stopColor,
+      sparkTrailStroke: getComputedStyle(sparkTrail).stroke,
+      sparkRayStroke: getComputedStyle(sparkRay).stroke,
     };
   })()`);
 }
@@ -467,8 +469,9 @@ function assertThemeMode(state, mode, label) {
     `${label}: expected strictly 1 visible .theme-toggle__icon, got ${JSON.stringify(state.visibleIcons)}`
   );
 
-  const outlineHex = normalizeHexColor(state.mascotOutlineFill);
-  const bubbleHex = normalizeHexColor(state.bubbleBgFill);
+  const pavilionHex = normalizeHexColor(state.pavilionStartStopColor);
+  const trailHex = normalizeHexColor(state.sparkTrailStroke);
+  const rayHex = normalizeHexColor(state.sparkRayStroke);
 
   if (mode === "light") {
     assert.ok(
@@ -477,8 +480,9 @@ function assertThemeMode(state, mode, label) {
     );
     assert.equal(state.ariaLabel, "切换到深色模式", `${label}: aria-label mismatch`);
     assert.equal(state.title, "切换到深色模式", `${label}: title mismatch`);
-    assert.equal(outlineHex, "#174a78", `${label}: light #mascot-outline fill mismatch`);
-    assert.equal(bubbleHex, "#ffffff", `${label}: light #speech-bubble bg fill mismatch`);
+    assert.equal(pavilionHex, "#1a4b8c", `${label}: light pavilion gradient start mismatch`);
+    assert.equal(trailHex, "#0ea596", `${label}: light #spark-trail stroke mismatch`);
+    assert.equal(rayHex, "#fa9b2e", `${label}: light #spark-ray stroke mismatch`);
   } else {
     assert.ok(
       state.visibleIcons[0].includes("theme-toggle__icon--sun"),
@@ -486,17 +490,17 @@ function assertThemeMode(state, mode, label) {
     );
     assert.equal(state.ariaLabel, "切换到浅色模式", `${label}: aria-label mismatch`);
     assert.equal(state.title, "切换到浅色模式", `${label}: title mismatch`);
-    assert.equal(outlineHex, "#5aa8ee", `${label}: dark #mascot-outline fill mismatch`);
-    assert.equal(bubbleHex, "#16273b", `${label}: dark #speech-bubble bg fill mismatch`);
+    assert.equal(pavilionHex, "#5b9af8", `${label}: dark pavilion gradient start mismatch`);
+    assert.equal(trailHex, "#4ee3c8", `${label}: dark #spark-trail stroke mismatch`);
+    assert.equal(rayHex, "#ffc65b", `${label}: dark #spark-ray stroke mismatch`);
   }
 }
 
 async function readCarouselState(cdp) {
   return cdp.eval(`(() => {
+    const section = document.getElementById('events-section');
     const carousel = document.getElementById('event-carousel');
     const list = document.getElementById('event-list');
-    const nav = document.getElementById('event-nav');
-    const counter = document.getElementById('event-counter');
     const dotsWrap = document.getElementById('event-dots');
     const listRect = list.getBoundingClientRect();
     const cards = [...document.querySelectorAll('#event-list .event-card')].map((el) => {
@@ -517,20 +521,26 @@ async function readCarouselState(cdp) {
         centerY: (r.top + r.bottom) / 2,
       };
     });
-    const dots = [...document.querySelectorAll('#event-dots .event-carousel__dot')].map((el) => ({
-      active: el.classList.contains('is-active'),
-      selected: el.getAttribute('aria-selected'),
-      role: el.getAttribute('role'),
-      ariaLabel: el.getAttribute('aria-label'),
-    }));
+    const dots = [...document.querySelectorAll('#event-dots .event-carousel__dot')].map((el) => {
+      const afterStyle = getComputedStyle(el, '::after');
+      return {
+        active: el.classList.contains('is-active'),
+        progressing: el.classList.contains('is-progressing'),
+        selected: el.getAttribute('aria-selected'),
+        role: el.getAttribute('role'),
+        ariaLabel: el.getAttribute('aria-label'),
+        progressAnimationName: afterStyle.animationName,
+        progressAnimationDuration: afterStyle.animationDuration,
+        progressPlayState: afterStyle.animationPlayState,
+      };
+    });
     const meta = document.getElementById('focus-meta');
     return {
       isCarousel: carousel.classList.contains('is-carousel'),
-      navHidden: nav.hidden,
-      navDisplay: getComputedStyle(nav).display,
+      isPaused: section.classList.contains('is-paused'),
+      hasNav: Boolean(document.getElementById('event-nav')),
       dotsHidden: dotsWrap.hidden,
       dotsDisplay: getComputedStyle(dotsWrap).display,
-      counter: counter.textContent,
       scrollLeft: list.scrollLeft,
       viewportWidth: window.innerWidth,
       listRect: {
@@ -601,20 +611,18 @@ async function run() {
       const state = await cdp.eval(`(() => {
         const eventsSection = document.getElementById('events-section');
         const eventCarousel = document.getElementById('event-carousel');
-        const eventNav = document.getElementById('event-nav');
         const eventDots = document.getElementById('event-dots');
         return {
           schoolBadgeCount: document.querySelectorAll('.school-badge').length,
           kbdCount: document.querySelectorAll('.app-card__kbd').length,
           desktopHintCount: document.querySelectorAll('.deck__desktop-hint').length,
+          eventNavCount: document.querySelectorAll('#event-nav, #event-counter, #event-prev, #event-next').length,
           deckSub: document.querySelector('.deck__sub')?.textContent?.trim(),
           eventsHeading: document.getElementById('events-heading')?.textContent?.trim(),
           eventsHidden: eventsSection.hidden,
           eventsDisplay: getComputedStyle(eventsSection).display,
           isCarousel: eventCarousel.classList.contains('is-carousel'),
-          navHidden: eventNav.hidden,
           dotsHidden: eventDots.hidden,
-          counter: document.getElementById('event-counter').textContent,
           eventCardCount: document.querySelectorAll('#event-list .event-card').length,
           dotCount: document.querySelectorAll('#event-dots .event-carousel__dot').length,
           siteCardCount: document.querySelectorAll('#site-grid .app-card').length,
@@ -627,15 +635,14 @@ async function run() {
       assert.equal(state.schoolBadgeCount, 0, "page must not contain .school-badge");
       assert.equal(state.kbdCount, 0, "page must not contain .app-card__kbd");
       assert.equal(state.desktopHintCount, 0, "page must not contain .deck__desktop-hint");
+      assert.equal(state.eventNavCount, 0, "page must not contain #event-nav / counter / prev / next");
       assert.equal(state.deckSub, "了解培黎，从这里开始");
       assert.equal(state.eventsHeading, "今日头条");
 
       assert.equal(state.eventsHidden, false);
       assert.notEqual(state.eventsDisplay, "none");
       assert.equal(state.isCarousel, true);
-      assert.equal(state.navHidden, false);
       assert.equal(state.dotsHidden, false);
-      assert.equal(state.counter, "1 / 3");
       assert.equal(state.eventCardCount, 3);
       assert.equal(state.dotCount, 3);
       assert.equal(state.siteCardCount, 3);
@@ -692,8 +699,7 @@ async function run() {
         assert.equal(singleSection.hidden, false);
         assert.notEqual(singleSection.display, "none");
         assert.equal(singleState.isCarousel, false);
-        assert.equal(singleState.navHidden, true);
-        assert.equal(singleState.navDisplay, "none");
+        assert.equal(singleState.hasNav, false);
         assert.equal(singleState.dotsHidden, true);
         assert.equal(singleState.dotsDisplay, "none");
         assert.equal(singleState.cards.length, 1);
@@ -706,16 +712,15 @@ async function run() {
         await cdp.navigate(server.url);
         const twoInitial = await readCarouselState(cdp);
         assert.equal(twoInitial.isCarousel, true);
-        assert.equal(twoInitial.navHidden, false);
+        assert.equal(twoInitial.hasNav, false);
         assert.equal(twoInitial.dotsHidden, false);
-        assert.equal(twoInitial.counter, "1 / 2");
         assert.equal(twoInitial.cards.filter((c) => c.pos === "active").length, 1);
         assert.equal(twoInitial.cards.filter((c) => c.pos === "next").length, 1);
         assert.equal(twoInitial.cards.filter((c) => c.pos === "prev").length, 0);
 
-        await cdp.eval(`document.getElementById('event-next').click()`);
+        await cdp.eval(`document.querySelectorAll('#event-dots .event-carousel__dot')[1].click()`);
         const twoNext = await readCarouselState(cdp);
-        assert.equal(twoNext.counter, "2 / 2");
+        assert.equal(twoNext.cards.find((c) => c.pos === "active")?.id, "headline-2");
         assert.equal(twoNext.cards.filter((c) => c.pos === "active").length, 1);
         assert.equal(twoNext.cards.filter((c) => c.pos === "prev").length, 1);
         assert.equal(twoNext.cards.filter((c) => c.pos === "next").length, 0);
@@ -780,23 +785,25 @@ async function run() {
             isPlaying: btn.classList.contains('is-playing'),
             centerX: (rect.left + rect.right) / 2,
             centerY: (rect.top + rect.bottom) / 2,
-            starMascot: readAnims('star-mascot'),
-            gearWheel: readAnims('gear-wheel'),
-            speechBubble: readAnims('speech-bubble'),
+            pavilion: readAnims('pavilion'),
+            pageLeft: readAnims('page-left'),
+            sparkCore: readAnims('spark-core'),
+            sparkRay: readAnims('spark-ray'),
           };
         })()`);
 
       const initial = await readLogoAnimState();
       assert.equal(initial.isPlaying, false, "logo must not be playing initially");
-      assert.equal(initial.starMascot.length, 0, "#star-mascot must have 0 animations initially");
-      assert.equal(initial.gearWheel.length, 0, "#gear-wheel must have 0 animations initially");
-      assert.equal(initial.speechBubble.length, 0, "#speech-bubble must have 0 animations initially");
+      assert.equal(initial.pavilion.length, 0, "#pavilion must have 0 animations initially");
+      assert.equal(initial.pageLeft.length, 0, "#page-left must have 0 animations initially");
+      assert.equal(initial.sparkCore.length, 0, "#spark-core must have 0 animations initially");
+      assert.equal(initial.sparkRay.length, 0, "#spark-ray must have 0 animations initially");
 
       // 首次点击启动动效
       await cdp.clickMouse(initial.centerX, initial.centerY);
       const started = await readLogoAnimState();
       assert.equal(started.isPlaying, true, "logo button must have .is-playing after click");
-      for (const key of ["starMascot", "gearWheel", "speechBubble"]) {
+      for (const key of ["pavilion", "pageLeft", "sparkCore", "sparkRay"]) {
         assert.ok(started[key].length >= 1, `${key} must have active animations after click`);
         assert.ok(
           started[key].some((a) => a.playState === "running"),
@@ -807,47 +814,56 @@ async function run() {
       // 等待 ~700ms 后读取进度，再点击打断重播
       await delay(700);
       const midPlay = await readLogoAnimState();
-      const beforeTime = midPlay.starMascot[0]?.currentTime;
+      const beforeTime = midPlay.pavilion[0]?.currentTime;
       assert.ok(
         typeof beforeTime === "number" && beforeTime > 400,
-        `expected #star-mascot currentTime > 400ms after 700ms wait, got ${beforeTime}`
+        `expected #pavilion currentTime > 400ms after 700ms wait, got ${beforeTime}`
       );
 
       await cdp.clickMouse(initial.centerX, initial.centerY);
       const replayed = await readLogoAnimState();
-      const afterTime = replayed.starMascot[0]?.currentTime;
+      const afterTime = replayed.pavilion[0]?.currentTime;
       assert.equal(replayed.isPlaying, true, "logo button must remain .is-playing after replay");
       assert.ok(
-        replayed.starMascot.some((a) => a.playState === "running"),
-        "#star-mascot must be running after replay"
+        replayed.pavilion.some((a) => a.playState === "running"),
+        "#pavilion must be running after replay"
       );
       assert.ok(
         typeof afterTime === "number" && afterTime < 250 && afterTime < beforeTime,
-        `expected replayed #star-mascot currentTime < 250ms (was ${beforeTime}ms), got ${afterTime}ms`
+        `expected replayed #pavilion currentTime < 250ms (was ${beforeTime}ms), got ${afterTime}ms`
       );
 
-      // 等待完整动画周期结束（4.9s 定时器 + 余量）
-      await delay(5100);
+      // 等待完整动画周期结束（4.3s 定时器 + 余量）
+      await delay(4500);
       const finished = await readLogoAnimState();
       assert.equal(finished.isPlaying, false, ".is-playing must be removed after animation finishes");
-      assert.equal(finished.starMascot.length, 0, "#star-mascot must have 0 animations after finish");
-      assert.equal(finished.gearWheel.length, 0, "#gear-wheel must have 0 animations after finish");
-      assert.equal(
-        finished.speechBubble.length,
-        0,
-        "#speech-bubble must have 0 animations after finish"
-      );
+      assert.equal(finished.pavilion.length, 0, "#pavilion must have 0 animations after finish");
+      assert.equal(finished.pageLeft.length, 0, "#page-left must have 0 animations after finish");
+      assert.equal(finished.sparkCore.length, 0, "#spark-core must have 0 animations after finish");
+      assert.equal(finished.sparkRay.length, 0, "#spark-ray must have 0 animations after finish");
     });
 
-    await check("5. 「今日头条」手动侧向预览轮播交互（确认无自动轮播）", async () => {
+    await check("5. 「今日头条」侧向预览轮播交互、5 秒自动轮播与同步进度条", async () => {
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: 10,
+        y: 10,
+        button: "none",
+        buttons: 0,
+      });
       await cdp.navigate(server.url);
 
       const initial3 = await readCarouselState(cdp);
       assert.equal(initial3.isCarousel, true);
-      assert.equal(initial3.counter, "1 / 3");
+      assert.equal(initial3.hasNav, false);
+      assert.equal(initial3.isPaused, false);
       assert.equal(initial3.cards.length, 3);
       assert.equal(initial3.dots.length, 3);
       assert.equal(initial3.dots[0].active, true);
+      assert.equal(initial3.dots[0].progressing, true);
+      assert.equal(initial3.dots[0].progressAnimationName, "carousel-progress");
+      assert.equal(initial3.dots[0].progressAnimationDuration, "5s");
+      assert.equal(initial3.dots[0].progressPlayState, "running");
       assert.equal(initial3.dots[0].selected, "true");
       assert.equal(initial3.dots[1].selected, "false");
       assert.equal(initial3.dots[2].selected, "false");
@@ -909,19 +925,32 @@ async function run() {
         "next card must partially peek on right inside container"
       );
 
-      // 点击右侧预备侧卡：只切换到居中 active，不打开弹窗
+      // 点击右侧预备侧卡：只切换到居中 active，不打开弹窗；此时鼠标悬停在轮播区内会暂停进度条
       const nextClickX = (nextCard.left + initial3.listRect.right) / 2;
       const nextClickY = nextCard.centerY;
       await cdp.clickMouse(nextClickX, nextClickY);
       const afterNextClick = await readCarouselState(cdp);
       assert.equal(afterNextClick.modalHidden, true, "clicking next peek card must not open modal");
-      assert.equal(afterNextClick.counter, "2 / 3");
       assert.equal(afterNextClick.scrollLeft, 0, "clicking peek card must not scroll #event-list");
-      assert.equal(afterNextClick.cards.find((c) => c.id === "headline-2")?.pos, "active");
+      assert.equal(afterNextClick.cards.find((c) => c.pos === "active")?.id, "headline-2");
       assert.equal(afterNextClick.dots[1].active, true);
-      assert.equal(afterNextClick.dots[1].selected, "true");
+      assert.equal(afterNextClick.dots[1].progressing, true);
+      assert.equal(afterNextClick.isPaused, true, "hovering carousel should pause autoplay");
+      assert.equal(afterNextClick.dots[1].progressPlayState, "paused");
 
-      // 点击居中 active 卡：打开弹窗并展示第 2 条头条标题与 meta，Escape 关闭
+      // 移出鼠标后恢复进度条播放
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: 10,
+        y: 10,
+        button: "none",
+        buttons: 0,
+      });
+      const afterMouseLeave = await readCarouselState(cdp);
+      assert.equal(afterMouseLeave.isPaused, false, "leaving carousel should resume autoplay");
+      assert.equal(afterMouseLeave.dots[1].progressPlayState, "running");
+
+      // 点击居中 active 卡：打开弹窗并暂停自动轮播，Escape 关闭后恢复
       await cdp.eval(`document.querySelector('#event-list .event-card[data-pos="active"]').click()`);
       const modalOpened = await readCarouselState(cdp);
       assert.equal(modalOpened.modalHidden, false);
@@ -929,54 +958,66 @@ async function run() {
       assert.equal(modalOpened.modalMetaHidden, false);
       assert.notEqual(modalOpened.modalMetaDisplay, "none");
       assert.ok(modalOpened.modalMetaText.includes("时间占位"), "headline modal must display meta");
+      assert.equal(modalOpened.isPaused, true, "open modal must pause autoplay");
+      assert.equal(modalOpened.dots[1].progressPlayState, "paused");
       await cdp.pressKey("Escape", "Escape", 27);
       const modalClosed = await readCarouselState(cdp);
       assert.equal(modalClosed.modalHidden, true);
-
-      // #event-prev 循环切页（2/3 -> 1/3 -> 3/3）
-      await cdp.eval(`document.getElementById('event-prev').click()`);
-      const afterPrev1 = await readCarouselState(cdp);
-      assert.equal(afterPrev1.counter, "1 / 3");
-      assert.equal(afterPrev1.cards.find((c) => c.pos === "active")?.id, "headline-1");
-
-      await cdp.eval(`document.getElementById('event-prev').click()`);
-      const afterPrev2 = await readCarouselState(cdp);
-      assert.equal(afterPrev2.counter, "3 / 3");
-      assert.equal(afterPrev2.cards.find((c) => c.pos === "active")?.id, "headline-3");
+      assert.equal(modalClosed.isPaused, false, "closing modal must resume autoplay");
+      assert.equal(modalClosed.dots[1].progressPlayState, "running");
 
       // 分页圆点直达
-      await cdp.eval(`document.querySelectorAll('#event-dots .event-carousel__dot')[1].click()`);
+      await cdp.eval(`document.querySelectorAll('#event-dots .event-carousel__dot')[2].click()`);
       const afterDot = await readCarouselState(cdp);
-      assert.equal(afterDot.counter, "2 / 3");
-      assert.equal(afterDot.cards.find((c) => c.pos === "active")?.id, "headline-2");
+      assert.equal(afterDot.cards.find((c) => c.pos === "active")?.id, "headline-3");
+      assert.equal(afterDot.dots[2].active, true);
+      assert.equal(afterDot.dots[2].progressing, true);
 
-      // 焦点在 #events-section 内时方向键切换
+      // 焦点在 #events-section 内时方向键循环切换
       await cdp.eval(
         `document.querySelector('#event-list .event-card[data-pos="active"]').focus({ preventScroll: true })`
       );
       await cdp.pressKey("ArrowRight", "ArrowRight", 39);
       const afterArrowRight = await readCarouselState(cdp);
-      assert.equal(afterArrowRight.counter, "3 / 3");
+      assert.equal(afterArrowRight.cards.find((c) => c.pos === "active")?.id, "headline-1");
       assert.equal(afterArrowRight.scrollLeft, 0);
 
       await cdp.pressKey("ArrowLeft", "ArrowLeft", 37);
       const afterArrowLeft = await readCarouselState(cdp);
-      assert.equal(afterArrowLeft.counter, "2 / 3");
+      assert.equal(afterArrowLeft.cards.find((c) => c.pos === "active")?.id, "headline-3");
 
       // 鼠标水平拖拽切页并拦截松手 click（不误开弹窗）
       const dragCenterX = initial3.listRect.centerX;
       const dragCenterY = initial3.listRect.centerY;
       await cdp.dragMouse(dragCenterX + 45, dragCenterY, dragCenterX - 45, dragCenterY);
       const afterDrag = await readCarouselState(cdp);
-      assert.equal(afterDrag.counter, "3 / 3");
-      assert.equal(afterDrag.cards.find((c) => c.pos === "active")?.id, "headline-3");
+      assert.equal(afterDrag.cards.find((c) => c.pos === "active")?.id, "headline-1");
       assert.equal(afterDrag.modalHidden, true, "horizontal drag release must not open modal");
 
-      // 停留 1500ms 确认无自动轮播
-      await delay(1500);
-      const afterIdle = await readCarouselState(cdp);
-      assert.equal(afterIdle.counter, "3 / 3", "carousel must not auto-advance");
-      assert.equal(afterIdle.cards.find((c) => c.pos === "active")?.id, "headline-3");
+      // 移出鼠标、切回第 1 张，验证 5 秒倒计时自动切到第 2 张且进度条同步切换
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: 10,
+        y: 10,
+        button: "none",
+        buttons: 0,
+      });
+      await cdp.eval(`document.querySelectorAll('#event-dots .event-carousel__dot')[0].click()`);
+      const beforeAuto = await readCarouselState(cdp);
+      assert.equal(beforeAuto.cards.find((c) => c.pos === "active")?.id, "headline-1");
+      assert.equal(beforeAuto.isPaused, false);
+      assert.equal(beforeAuto.dots[0].progressPlayState, "running");
+
+      await delay(5250);
+      const afterAuto = await readCarouselState(cdp);
+      assert.equal(
+        afterAuto.cards.find((c) => c.pos === "active")?.id,
+        "headline-2",
+        "carousel must auto-advance after 5s countdown"
+      );
+      assert.equal(afterAuto.dots[1].active, true);
+      assert.equal(afterAuto.dots[1].progressing, true);
+      assert.equal(afterAuto.dots[1].progressPlayState, "running");
     });
 
     await check("6. 常驻站群双列布局（390px 手机端）、移除 1–9 快捷键与弹窗焦点/安全边界", async () => {
