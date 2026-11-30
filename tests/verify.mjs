@@ -666,7 +666,7 @@ window.PEILIGE_EVENTS = ["测试头条一", "测试头条二", "测试头条三"
       assert.deepEqual(state.icons, [
         { src: "assets/sites/peiligo.svg", loaded: true },
         { src: "assets/sites/peiligo.svg", loaded: true },
-        { src: "assets/sites/peilike.png", loaded: true },
+        { src: "assets/sites/peilike.svg", loaded: true },
         { src: "assets/sites/peilixi.svg", loaded: true },
       ]);
 
@@ -1171,7 +1171,7 @@ window.PEILIGE_SITES.push(
     features: ["仅放行 https 协议"],
     url: "http://example.com/test",
     theme: "courses",
-    icon: "assets/sites/peilike.png"
+    icon: "assets/sites/peilike.svg"
   }
 );
 `);

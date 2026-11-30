@@ -29,7 +29,7 @@ window.PEILIGE_SITES = [
     ],
     url: "https://ke.peiligo.com",
     theme: "courses",
-    icon: "assets/sites/peilike.png"
+    icon: "assets/sites/peilike.svg"
   },
   {
     id: "peilixi",
