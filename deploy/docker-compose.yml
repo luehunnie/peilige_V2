@@ -2,6 +2,8 @@ name: peilige
 
 services:
   peilige:
+    container_name: peilige-static
+    image: peilige-static
     build:
       context: ..
       dockerfile: deploy/Dockerfile
@@ -20,4 +22,9 @@ services:
       timeout: 3s
       retries: 3
       start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
